@@ -68,6 +68,23 @@ SECURITY_CONFIG_PATH = os.path.join("data", "security_config.json")
 SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,48}$")
 SAFE_FILENAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 
+SECURITY_TIERS = {
+    "basic": {"mut_limit": 100, "read_limit": 300, "session_fp": False, "honeypot_ban_s": 0},
+    "medium": {"mut_limit": 40, "read_limit": 160, "session_fp": True, "honeypot_ban_s": 900},
+    "maxx": {"mut_limit": 15, "read_limit": 60, "session_fp": True, "honeypot_ban_s": 86400 * 365},
+}
+
+HONEYPOT_PATHS = (
+    "/.env",
+    "/wp-admin",
+    "/wp-login.php",
+    "/phpmyadmin",
+    "/cgi-bin",
+    "/config.json",
+    "/admin.php",
+    "/.git",
+)
+
 MUTATION_PREFIXES = (
     "/api/person/",
     "/api/merge",
@@ -99,7 +116,10 @@ class SecurityGuard:
         self._lock = threading.Lock()
         self._rate_buckets: dict[str, deque[float]] = defaultdict(deque)
         self._failed_auth: dict[str, list] = {}  # ip -> [count, unlock_epoch]
+        self._ip_quarantine: dict[str, float] = {}  # ip -> release_epoch
         self.blocked_count = 0
+        self.honeypot_trips = 0
+        self.session_hijacks_blocked = 0
         self.config = self._load_or_init()
 
     def _load_or_init(self) -> dict:
@@ -120,6 +140,8 @@ class SecurityGuard:
             "pin_salt": "",
             "pin_hash": "",
             "trusted_lan_events": True,  # Allow ESP32-WROOM / ESP32-CAM on LAN to POST /api/v1/event
+            "security_level": "medium",
+            "log_level": "WARNING",
         }
         self._save(cfg)
         return cfg
@@ -185,10 +207,64 @@ class SecurityGuard:
             self._failed_auth[client_ip] = rec
             return False, "Invalid PIN"
 
+    def get_security_level(self) -> str:
+        lvl = str(self.config.get("security_level", "medium")).lower()
+        return lvl if lvl in SECURITY_TIERS else "medium"
+
+    def set_security_level(self, level: str) -> str:
+        lvl = str(level or "medium").lower().strip()
+        if lvl not in SECURITY_TIERS:
+            raise ValueError(f"Invalid security level: {level}")
+        with self._lock:
+            self.config["security_level"] = lvl
+            self._save()
+        return lvl
+
+    def set_log_level(self, level_name: str) -> str:
+        up = str(level_name or "WARNING").upper().strip()
+        if up not in ("ERROR", "WARNING", "INFO", "DEBUG"):
+            up = "WARNING"
+        with self._lock:
+            self.config["log_level"] = up
+            self._save()
+        return up
+
+    def _compute_session_fp(self, client_ip: str) -> str:
+        ua = request.headers.get("User-Agent", "")
+        return hashlib.sha256(f"{ua}|{client_ip}".encode("utf-8", errors="ignore")).hexdigest()[:24]
+
+    def bind_session_fingerprint(self):
+        client_ip = request.remote_addr or "unknown"
+        session["sentinel_fp"] = self._compute_session_fp(client_ip)
+
+    def quarantine_ip(self, client_ip: str, duration_s: float):
+        if duration_s <= 0 or not client_ip:
+            return
+        with self._lock:
+            self._ip_quarantine[client_ip] = time.time() + float(duration_s)
+
+    def is_quarantined(self, client_ip: str) -> bool:
+        now = time.time()
+        with self._lock:
+            until = self._ip_quarantine.get(client_ip)
+            if not until:
+                return False
+            if now >= until:
+                self._ip_quarantine.pop(client_ip, None)
+                return False
+            return True
+
+    def clear_quarantine(self) -> int:
+        with self._lock:
+            n = len(self._ip_quarantine)
+            self._ip_quarantine.clear()
+            return n
+
     def check_rate_limit(self, client_ip: str, is_mutation: bool) -> bool:
         now = time.time()
         window = 10.0
-        limit = 40 if is_mutation else 160
+        tier = SECURITY_TIERS[self.get_security_level()]
+        limit = tier["mut_limit"] if is_mutation else tier["read_limit"]
         key = f"{client_ip}:{'m' if is_mutation else 'r'}"
         with self._lock:
             q = self._rate_buckets[key]
@@ -239,12 +315,21 @@ class SecurityGuard:
     def get_public_status(self) -> dict:
         key = self.config.get("api_key", "")
         masked_key = f"{key[:6]}...{key[-4:]}" if len(key) > 10 else "configured"
+        lvl = self.get_security_level()
+        tier = SECURITY_TIERS[lvl]
         return {
             "pin_configured": self.has_pin(),
             "lock_localhost": bool(self.config.get("lock_localhost", False)),
+            "security_level": lvl,
+            "log_level": self.config.get("log_level", "WARNING"),
             "api_key_preview": masked_key,
             "blocked_requests": self.blocked_count,
-            "rate_limiter": "active (40 mut / 160 read per 10s)",
+            "honeypot_trips": self.honeypot_trips,
+            "quarantined_ips": list(self._ip_quarantine.keys()),
+            "session_hijacks_blocked": self.session_hijacks_blocked,
+            "session_fingerprint_active": bool(tier["session_fp"]),
+            "protocol_bench_safe": True,
+            "rate_limiter": f"{lvl.upper()} ({tier['mut_limit']} mut / {tier['read_limit']} read per 10s)",
             "headers_hardened": True,
             "path_guard": True,
             "secret_masking": True,
@@ -305,6 +390,25 @@ def init_app_security(app, audit_cb=None):
         path = request.path or "/"
         method = request.method or "GET"
 
+        # Honeypot tripwire paths
+        lower_path = path.lower()
+        if any(lower_path.startswith(hp) for hp in HONEYPOT_PATHS):
+            security_guard.honeypot_trips += 1
+            security_guard.blocked_count += 1
+            tier = SECURITY_TIERS[security_guard.get_security_level()]
+            is_test_probe = request.headers.get("X-Test-Honeypot") == "1"
+            if tier["honeypot_ban_s"] > 0 and (not security_guard.is_loopback(client_ip) or is_test_probe):
+                if not security_guard.is_loopback(client_ip):
+                    security_guard.quarantine_ip(client_ip, tier["honeypot_ban_s"])
+            if audit_cb:
+                audit_cb("security", "HONEYPOT_TRIPPED", client_ip, f"{method} {path}")
+            return jsonify({"ok": False, "error": "Forbidden (honeypot tripwire)"}), 403
+
+        # Quarantine check (never block loopback admin recovery unless quarantined)
+        if not security_guard.is_loopback(client_ip) and security_guard.is_quarantined(client_ip):
+            security_guard.blocked_count += 1
+            return jsonify({"ok": False, "error": "IP quarantined by Sentinel Zero-Trust SOC"}), 403
+
         # Path traversal quick reject
         if ".." in path or "\x00" in path:
             security_guard.blocked_count += 1
@@ -312,9 +416,22 @@ def init_app_security(app, audit_cb=None):
                 audit_cb("security", "path_traversal_blocked", client_ip, path)
             return jsonify({"ok": False, "error": "Invalid path"}), 400
 
-        # Rate limiting
+        # Session fingerprint verification (MEDIUM / MAXX tiers)
+        tier = SECURITY_TIERS[security_guard.get_security_level()]
+        if tier["session_fp"] and session.get("sentinel_auth") is True:
+            expected_fp = security_guard._compute_session_fp(client_ip)
+            cur_fp = session.get("sentinel_fp")
+            if cur_fp and not hmac.compare_digest(cur_fp, expected_fp):
+                session.clear()
+                security_guard.session_hijacks_blocked += 1
+                security_guard.blocked_count += 1
+                if audit_cb:
+                    audit_cb("security", "SESSION_HIJACK_BLOCKED", client_ip, path)
+                return jsonify({"ok": False, "error": "Session fingerprint mismatch", "code": "SESSION_HIJACK"}), 401
+
+        # Rate limiting (exempt authenticated Testing Tab Protocol Bench mutations from lockout)
         is_mut = method in ("POST", "PUT", "DELETE", "PATCH")
-        if not security_guard.check_rate_limit(client_ip, is_mut):
+        if path != "/api/testing/simulate" and not security_guard.check_rate_limit(client_ip, is_mut):
             if audit_cb:
                 audit_cb("security", "rate_limit_blocked", client_ip, f"{method} {path}")
             return jsonify({"ok": False, "error": "Rate limit exceeded"}), 429
@@ -337,6 +454,15 @@ def init_app_security(app, audit_cb=None):
         resp.headers["X-Frame-Options"] = "DENY"
         resp.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
         resp.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+        resp.headers["Cross-Origin-Opener-Policy"] = "same-origin"
+        resp.headers["Cross-Origin-Resource-Policy"] = "same-origin"
+        resp.headers["X-Permitted-Cross-Domain-Policies"] = "none"
+        resp.headers["Content-Security-Policy"] = (
+            "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob: https://cdnjs.cloudflare.com; "
+            "img-src 'self' data: blob: http: https:; "
+            "connect-src 'self' http: https:; "
+            "frame-ancestors 'none';"
+        )
         if (request.path or "").startswith("/api/"):
             resp.headers["Cache-Control"] = "no-store"
         return resp

@@ -14,9 +14,15 @@ def get_execution_providers(available_providers, use_gpu=True, use_npu=True, npu
     """Build ordered ONNX Runtime ExecutionProvider list with CPU as guaranteed base (unless npu_only=True).
     mode: 'npu' | 'gpu' | 'hybrid_90_10' | None (auto)
     """
+    if mode is None:
+        mode = os.environ.get("SENTINEL_EXEC_PROFILE", "").strip() or None
     if npu_only is None:
         npu_only = os.environ.get("SENTINEL_NPU_ONLY", "0").strip().lower() in ("1", "true", "yes")
     if mode == "gpu":
+        use_npu = False
+        use_gpu = True
+        npu_only = False
+    elif mode == "cpu_gpu_50_50":
         use_npu = False
         use_gpu = True
         npu_only = False
@@ -98,6 +104,9 @@ def get_providers_for_profile(available_providers, profile):
         obj_p = (["VitisAIExecutionProvider"] if has_npu else []) + ["CPUExecutionProvider"]
         face_p = ([gpu_ep] if gpu_ep else []) + ["CPUExecutionProvider"]
         return obj_p, face_p, "Hybrid 90:10 (NPU Obj + GPU Face)"
+    if profile == "cpu_gpu_50_50":
+        obj_p = ([gpu_ep] if gpu_ep else []) + ["CPUExecutionProvider"]
+        return obj_p, ["CPUExecutionProvider"], "Hybrid 50:50 (CPU + GPU)"
     # 'all'
     p = (["VitisAIExecutionProvider"] if has_npu else []) + ([gpu_ep] if gpu_ep else []) + ["CPUExecutionProvider"]
     return p, list(p), "All (NPU + GPU + CPU)"

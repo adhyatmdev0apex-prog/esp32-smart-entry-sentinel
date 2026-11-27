@@ -28,4 +28,7 @@ bool setWiFiSimMode(int mode);
 int getWiFiSimMode();
 int getWiFiSignalQualityPct();
 
+bool isDeauthAttackActive();
+void setSimulatedDeauthAttack(bool active);
+
 void getWiFiDiagnosticsJson(char* buf, size_t max_len);

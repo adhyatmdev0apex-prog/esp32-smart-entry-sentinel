@@ -7,6 +7,7 @@ import argparse
 import shutil
 import subprocess
 import urllib.request
+import re
 
 DEFAULT_IP = "192.168.29.10"
 DEFAULT_PORT = 3232
@@ -19,6 +20,18 @@ TARGETS = {
 def get_project_root():
     script_dir = os.path.dirname(os.path.abspath(__file__))
     return os.path.dirname(script_dir)
+
+def load_cluster_key():
+    secrets_path = os.path.join(get_project_root(), "firmware", "esp32-cam", "include", "secrets.h")
+    try:
+        if os.path.exists(secrets_path):
+            with open(secrets_path, "r", encoding="utf-8", errors="ignore") as f:
+                m = re.search(r'#define\s+SECRET_CLUSTER_HMAC_KEY\s+"([^"]+)"', f.read())
+                if m:
+                    return m.group(1)
+    except Exception:
+        pass
+    return "sentinel-hmac-2026-x9k4m7q2v8p1w5z3r6t0y4n8b2c7f1d9"
 
 def find_pio_executable():
     pio = shutil.which("pio")
@@ -69,10 +82,16 @@ def upload_ota(ip=DEFAULT_IP, port=DEFAULT_PORT, bin_path=None):
         print("Please build first: pio run -d firmware/esp32-cam")
         return False
 
+    cluster_key = load_cluster_key()
+
     # Ensure clean RF guard-band XCLK (24 MHz) & QQVGA prior to OTA for maximum transfer speed
     try:
-        urllib.request.urlopen(f"http://{ip}/control?var=xclk&val=24", timeout=2.5).read()
-        urllib.request.urlopen(f"http://{ip}/control?var=framesize&val=0", timeout=2.5).read()
+        for var_q in ("xclk&val=24", "framesize&val=0"):
+            req = urllib.request.Request(
+                f"http://{ip}/control?var={var_q}",
+                headers={"X-Cluster-Key": cluster_key, "User-Agent": "Sentinel-OTA"},
+            )
+            urllib.request.urlopen(req, timeout=2.5).read()
     except Exception:
         pass
 
@@ -98,10 +117,23 @@ def upload_ota(ip=DEFAULT_IP, port=DEFAULT_PORT, bin_path=None):
     for attempt in range(12):
         try:
             udp.sendto(inv_msg.encode(), (ip, port))
-            resp = udp.recv(64).decode(errors='ignore')
+            resp = udp.recv(128).decode(errors='ignore').strip()
+            if resp.startswith("AUTH "):
+                nonce = resp.split(" ", 1)[1].strip()
+                cnonce = hashlib.md5(f"{time.time()}{os.urandom(8).hex()}".encode()).hexdigest()
+                pass_md5 = hashlib.md5(cluster_key.encode("utf-8")).hexdigest()
+                result = hashlib.md5(f"{pass_md5}:{nonce}:{cnonce}".encode()).hexdigest()
+                auth_msg = f"200 {cnonce} {result}\n"
+                udp.sendto(auth_msg.encode(), (ip, port))
+                resp = udp.recv(128).decode(errors='ignore').strip()
             if "OK" in resp:
                 print(f"ESP32 accepted invitation on attempt {attempt + 1}")
                 break
+            if "Authentication Failed" in resp:
+                print(f"Error: ESP32 OTA rejected credentials ({resp})")
+                server_sock.close()
+                udp.close()
+                return False
         except Exception:
             time.sleep(0.5)
     else:

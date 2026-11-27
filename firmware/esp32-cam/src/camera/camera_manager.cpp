@@ -1,4 +1,6 @@
 #include "camera/camera_manager.h"
+#include "communication/wroom_cam_link.h"
+#include "network/wifi_manager.h"
 #include "app_config.h"
 #include "core/events.h"
 #include "core/logger.h"
@@ -208,6 +210,14 @@ bool setCameraSensorActive(bool active) {
     logInfo("CAM", "Camera sensor WAKE %s in %u ms", ok ? "OK" : "FAILED", (unsigned)(millis() - t0));
     return ok;
   } else {
+    if (!isWroomPeerAvailable() || isDeauthAttackActive()) {
+      logWarn("CAM", "Sleep mode blocked: %s (forcing camera AWAKE)",
+              isDeauthAttackActive() ? "Deauth/RF attack shield active" : "WROOM peer is unavailable");
+      if (!s_cam_sensor_active || !s_cam_ready) {
+        initCamera(true);
+      }
+      return false;
+    }
     if (!s_cam_sensor_active && !s_cam_ready) return true;
     s_cam_sensor_active = false;
     s_cam_ready = false;

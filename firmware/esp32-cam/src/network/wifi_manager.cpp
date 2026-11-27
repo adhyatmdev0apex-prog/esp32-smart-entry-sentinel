@@ -2,6 +2,10 @@
 #include "app_config.h"
 #include "core/events.h"
 #include "core/logger.h"
+#if BOARD_HAS_CAMERA
+#include "camera/camera_manager.h"
+#include "communication/wroom_cam_link.h"
+#endif
 #include <WiFi.h>
 #include "esp_wifi.h"
 #include "esp_netif.h"
@@ -19,6 +23,21 @@ static bool s_fallback_active = false;
 static bool s_server_ap_active = false;
 static uint8_t s_sim_mode = 0; // 0 = Normal, 1 = Forced Blackout/AP+ESP-NOW, 2 = Forced Dual AP+STA
 static uint32_t s_reconnect_count = 0;
+static uint32_t s_disc_window_start_ms = 0;
+static uint8_t s_disc_window_count = 0;
+static uint32_t s_deauth_burst_total = 0;
+static volatile bool s_deauth_under_attack = false;
+static uint8_t s_last_disc_reason = 0;
+static uint32_t s_deauth_attack_until_ms = 0;
+
+static void enablePmfOnInterface(wifi_interface_t iface) {
+  if (iface != WIFI_IF_STA) return;
+  wifi_config_t cfg = {};
+  if (esp_wifi_get_config(WIFI_IF_STA, &cfg) != ESP_OK) return;
+  cfg.sta.pmf_cfg.capable = true;
+  cfg.sta.pmf_cfg.required = false;
+  esp_wifi_set_config(WIFI_IF_STA, &cfg);
+}
 
 void notifyServerHeartbeat() {
   s_last_server_heartbeat_ms = millis();
@@ -59,37 +78,56 @@ static void applyRadioTuning() {
   }
 }
 
-static void onWiFiEvent(WiFiEvent_t event) {
+static void onWiFiEvent(WiFiEvent_t event, WiFiEventInfo_t info) {
   switch (event) {
     case ARDUINO_EVENT_WIFI_STA_CONNECTED:
       applyRadioTuning();
+      enablePmfOnInterface(WIFI_IF_STA);
       break;
     case ARDUINO_EVENT_WIFI_STA_GOT_IP:
       s_fallback_active = false;
       s_disconnected_since_ms = 0;
+      s_disc_window_count = 0;
 #if BOARD_HAS_CAMERA
-      if (WiFi.getMode() == WIFI_AP_STA) {
+      if (s_sim_mode == 0 && !s_deauth_under_attack && WiFi.getMode() == WIFI_AP_STA) {
         WiFi.softAPdisconnect(true);
         WiFi.mode(WIFI_STA);
       }
 #endif
       applyRadioTuning();
+      enablePmfOnInterface(WIFI_IF_STA);
       logInfo("WIFI", "Connected! IP: %s (RSSI: %d dBm, Ch: %d)",
               WiFi.localIP().toString().c_str(), WiFi.RSSI(), WiFi.channel());
       postEvent(EVENT_WIFI_CONNECTED, "WIFI", WiFi.channel(), WiFi.localIP().toString().c_str());
       s_was_connected = true;
       break;
-    case ARDUINO_EVENT_WIFI_STA_DISCONNECTED:
+    case ARDUINO_EVENT_WIFI_STA_DISCONNECTED: {
       s_reconnect_count++;
+      s_last_disc_reason = info.wifi_sta_disconnected.reason;
+      uint32_t now_ms = millis();
+      if (s_disc_window_start_ms == 0 || (now_ms - s_disc_window_start_ms) > 15000UL) {
+        s_disc_window_start_ms = now_ms;
+        s_disc_window_count = 1;
+      } else {
+        s_disc_window_count++;
+      }
+      if (s_disc_window_count >= 3 && !s_deauth_under_attack) {
+        s_deauth_burst_total++;
+        s_deauth_under_attack = true;
+        s_deauth_attack_until_ms = now_ms + 60000UL;
+        logError("SECURITY", "DEAUTH/RF ATTACK DETECTED (reason=%u) -> Instant Failover + Force-Awake!",
+                 (unsigned)s_last_disc_reason);
+      }
       if (s_disconnected_since_ms == 0) {
-        s_disconnected_since_ms = millis();
+        s_disconnected_since_ms = now_ms;
       }
       if (s_was_connected) {
-        logWarn("WIFI", "Connection lost! Waiting to reconnect...");
+        logWarn("WIFI", "Connection lost (reason=%u)! Waiting to reconnect...", (unsigned)s_last_disc_reason);
         postEvent(EVENT_WIFI_DISCONNECTED, "WIFI");
         s_was_connected = false;
       }
       break;
+    }
     default:
       break;
   }
@@ -131,19 +169,42 @@ void initWiFi() {
   logInfo("WIFI", "Connecting to SSID '%s' (MAC: %s)...", SECRET_WIFI_SSID, WiFi.macAddress().c_str());
   s_disconnected_since_ms = millis();
   WiFi.begin(SECRET_WIFI_SSID, SECRET_WIFI_PASSWORD);
+  enablePmfOnInterface(WIFI_IF_STA);
   applyRadioTuning();
 }
 
 void updateWiFi() {
   unsigned long now = millis();
+  if (s_deauth_under_attack) {
+#if BOARD_HAS_CAMERA
+    cancelAutoStandby();
+    if (!isCameraSensorActive()) {
+      requestCameraWakeAsync();
+    }
+    if (!s_server_ap_active) {
+      s_fallback_active = true;
+      s_server_ap_active = true;
+      WiFi.mode(WIFI_AP_STA);
+      WiFi.softAP(SECRET_AP_SSID, SECRET_AP_PASSWORD, 1);
+      enablePmfOnInterface(WIFI_IF_AP);
+      esp_wifi_set_channel(1, WIFI_SECOND_CHAN_NONE);
+    }
+#endif
+    if (WiFi.status() == WL_CONNECTED && s_sim_mode == 0 && (long)(now - s_deauth_attack_until_ms) > 0) {
+      s_deauth_under_attack = false;
+      logInfo("SECURITY", "Deauth shield window expired cleanly; link stable");
+    }
+  }
+
   if (WiFi.status() != WL_CONNECTED) {
     if (s_disconnected_since_ms == 0) s_disconnected_since_ms = now;
 
-    if (!s_fallback_active && (now - s_disconnected_since_ms >= 20000)) {
+    if (!s_fallback_active && (s_deauth_under_attack || (now - s_disconnected_since_ms >= 20000))) {
       s_fallback_active = true;
 #if BOARD_HAS_CAMERA
       WiFi.mode(WIFI_AP_STA);
       WiFi.softAP(SECRET_AP_SSID, SECRET_AP_PASSWORD, 1);
+      enablePmfOnInterface(WIFI_IF_AP);
       s_server_ap_active = true;
       esp_wifi_set_channel(1, WIFI_SECOND_CHAN_NONE);
       logWarn("WIFI", "No Wi-Fi -> Fallback AP '%s' (192.168.4.1) + ESP-NOW Ch 1 active", SECRET_AP_SSID);
@@ -163,11 +224,12 @@ void updateWiFi() {
 #if BOARD_HAS_CAMERA
     // Even when Wi-Fi STA is connected, start Fallback AP if dashboard server is unreachable (>15s) or sim mode active
     bool server_alive = (s_last_server_heartbeat_ms > 0) && ((now - s_last_server_heartbeat_ms) < 15000UL);
-    if (s_sim_mode == 0) {
+    if (s_sim_mode == 0 && !s_deauth_under_attack) {
       if (!server_alive && now >= 15000UL && !s_server_ap_active) {
         s_server_ap_active = true;
         WiFi.mode(WIFI_AP_STA);
         WiFi.softAP(SECRET_AP_SSID, SECRET_AP_PASSWORD);
+        enablePmfOnInterface(WIFI_IF_AP);
         logWarn("WIFI", "Server unreachable -> Fallback AP '%s' (192.168.4.1) started", SECRET_AP_SSID);
       } else if (server_alive && s_server_ap_active) {
         s_server_ap_active = false;
@@ -272,6 +334,31 @@ int getWiFiSimMode() {
   return (int)s_sim_mode;
 }
 
+bool isDeauthAttackActive() {
+  return s_deauth_under_attack;
+}
+
+void setSimulatedDeauthAttack(bool active) {
+  if (active) {
+    s_deauth_burst_total++;
+    s_deauth_under_attack = true;
+    s_deauth_attack_until_ms = millis() + 60000UL;
+    setWiFiSimMode(1);
+#if BOARD_HAS_CAMERA
+    cancelAutoStandby();
+    if (!isCameraSensorActive()) {
+      requestCameraWakeAsync();
+    }
+#endif
+    logError("SECURITY", "SIM: Deauth Attack Shield triggered -> Instant Failover + Force-Awake!");
+  } else {
+    s_deauth_under_attack = false;
+    s_disc_window_count = 0;
+    setWiFiSimMode(0);
+    logInfo("SECURITY", "SIM: Deauth Attack cleared -> Normal STA restored");
+  }
+}
+
 void getWiFiDiagnosticsJson(char* buf, size_t max_len) {
   unsigned long now = millis();
   unsigned long hb_age_ms = (s_last_server_heartbeat_ms > 0 && now >= s_last_server_heartbeat_ms)
@@ -283,7 +370,8 @@ void getWiFiDiagnosticsJson(char* buf, size_t max_len) {
            "\"ip\":\"%s\",\"ap_ip\":\"%s\",\"sta_connected\":%s,\"ap_active\":%s,"
            "\"ap_ssid\":\"%s\",\"ap_clients\":%d,\"espnow_fallback\":%s,\"wifi_sim_mode\":%u,"
            "\"rssi\":%d,\"signal_quality_pct\":%d,\"wifi_ch\":%d,\"tx_pwr\":%d,\"wifi_proto\":%d,"
-           "\"reconnect_count\":%lu,\"last_server_hb_age_ms\":%lu",
+           "\"reconnect_count\":%lu,\"last_server_hb_age_ms\":%lu,"
+           "\"deauth_shield\":{\"pmf_80211w\":true,\"under_attack\":%s,\"deauth_bursts\":%lu,\"last_reason\":%u}",
            WiFi.localIP().toString().c_str(),
            ap_on ? WiFi.softAPIP().toString().c_str() : "0.0.0.0",
            sta_ok ? "true" : "false",
@@ -298,5 +386,8 @@ void getWiFiDiagnosticsJson(char* buf, size_t max_len) {
            s_tx_power_dbm,
            s_wifi_proto,
            (unsigned long)s_reconnect_count,
-           hb_age_ms);
+           hb_age_ms,
+           s_deauth_under_attack ? "true" : "false",
+           (unsigned long)s_deauth_burst_total,
+           (unsigned int)s_last_disc_reason);
 }

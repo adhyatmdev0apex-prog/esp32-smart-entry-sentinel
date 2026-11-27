@@ -9,6 +9,7 @@
 #include <lwip/sockets.h>
 #include <lwip/netdb.h>
 #include <errno.h>
+#include <ctype.h>
 
 static const size_t STAGE_BUF_CAPACITY = 262144; // 256 KB
 static uint8_t* s_stage_buf = NULL;
@@ -39,6 +40,67 @@ static const char* STREAM_PART_FMT =
   "\r\n--" PART_BOUNDARY "\r\n"
   "Content-Type: image/jpeg\r\n"
   "Content-Length: %u\r\n\r\n";
+
+static bool constTimeEqStr(const char* a, size_t a_len, const char* b) {
+  if (!a || !b) return false;
+  size_t b_len = strlen(b);
+  size_t max_len = (a_len > b_len) ? a_len : b_len;
+  uint8_t diff = (uint8_t)(a_len ^ b_len);
+  for (size_t i = 0; i < max_len; i++) {
+    uint8_t ca = (i < a_len) ? (uint8_t)a[i] : 0;
+    uint8_t cb = (i < b_len) ? (uint8_t)b[i] : 0;
+    diff |= (uint8_t)(ca ^ cb);
+  }
+  return diff == 0;
+}
+
+static bool isStreamRequestAuthorized(const char* req_buf) {
+  if (!req_buf) return false;
+  // 1) Check query parameter ?k=<token> or &k=<token> on the first request line
+  const char* line_end = strstr(req_buf, "\r\n");
+  if (!line_end) line_end = req_buf + strlen(req_buf);
+  for (const char* p = req_buf; p + 2 < line_end; p++) {
+    if ((*p == '?' || *p == '&') && p[1] == 'k' && p[2] == '=') {
+      const char* val = p + 3;
+      const char* vend = val;
+      while (vend < line_end && *vend != '&' && *vend != ' ' && *vend != '\r' && *vend != '\n') {
+        vend++;
+      }
+      if (constTimeEqStr(val, (size_t)(vend - val), SECRET_CLUSTER_HMAC_KEY)) {
+        return true;
+      }
+    }
+  }
+  // 2) Check X-Cluster-Key: <token> header (case-insensitive)
+  const char* target_hdr = "x-cluster-key:";
+  size_t hdr_len = strlen(target_hdr);
+  const char* cur = req_buf;
+  while (*cur) {
+    const char* next = strstr(cur, "\r\n");
+    size_t llen = next ? (size_t)(next - cur) : strlen(cur);
+    if (llen > hdr_len) {
+      bool match = true;
+      for (size_t i = 0; i < hdr_len; i++) {
+        if (tolower((unsigned char)cur[i]) != target_hdr[i]) {
+          match = false;
+          break;
+        }
+      }
+      if (match) {
+        const char* val = cur + hdr_len;
+        const char* end = cur + llen;
+        while (val < end && (*val == ' ' || *val == '\t')) val++;
+        while (end > val && (end[-1] == ' ' || end[-1] == '\t')) end--;
+        if (constTimeEqStr(val, (size_t)(end - val), SECRET_CLUSTER_HMAC_KEY)) {
+          return true;
+        }
+      }
+    }
+    if (!next) break;
+    cur = next + 2;
+  }
+  return false;
+}
 
 static bool send_all_chunked(int sock, const uint8_t* psram_data, size_t total_len) {
   uint8_t chunk[DRAM_CHUNK_SIZE];
@@ -117,12 +179,38 @@ static void mjpegStreamTask(void* pvParameters) {
     }
 
     struct timeval tv;
-    tv.tv_sec = 4;
+    tv.tv_sec = 2;
     tv.tv_usec = 0;
     setsockopt(client_sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
     setsockopt(client_sock, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
     int nodelay = 1;
     setsockopt(client_sock, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
+
+    char req_buf[512];
+    int total = 0;
+    while (total < (int)sizeof(req_buf) - 1) {
+      int r = recv(client_sock, req_buf + total, sizeof(req_buf) - 1 - total, 0);
+      if (r <= 0) break;
+      total += r;
+      req_buf[total] = '\0';
+      if (strstr(req_buf, "\r\n\r\n") != NULL) break;
+    }
+    if (total <= 0 || !isStreamRequestAuthorized(req_buf)) {
+      logWarn("SECURITY", "Blocked unauthorized Port 81 /stream client");
+      const char* forb =
+        "HTTP/1.1 403 Forbidden\r\n"
+        "Content-Type: text/plain\r\n"
+        "Connection: close\r\n\r\n"
+        "Forbidden: Cluster auth required\n";
+      send(client_sock, forb, strlen(forb), 0);
+      close(client_sock);
+      continue;
+    }
+
+    tv.tv_sec = 4;
+    tv.tv_usec = 0;
+    setsockopt(client_sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(client_sock, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
 
     s_active_clients++;
     s_stream_stage = "hdr";

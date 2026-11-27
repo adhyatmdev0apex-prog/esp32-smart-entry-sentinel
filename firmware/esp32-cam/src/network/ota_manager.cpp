@@ -9,6 +9,7 @@
 void initOTA() {
   ArduinoOTA.setPort(3232);
   ArduinoOTA.setHostname(CFG_MDNS_HOSTNAME);
+  ArduinoOTA.setPassword(SECRET_CLUSTER_HMAC_KEY);
 
   ArduinoOTA.onStart([]() {
 #if HAS_CAMERA_FEATURE

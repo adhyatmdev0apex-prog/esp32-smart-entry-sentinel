@@ -10,41 +10,81 @@
     <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/3.9.1/chart.min.js"></script>
     <style>
         :root {
-            --bg-main: #0b0f19;
-            --bg-card: #111827;
-            --bg-elevated: #1e293b;
-            --bg-input: #0f172a;
-            --border-subtle: #1f2937;
-            --border-highlight: #334155;
-            --text-primary: #f8fafc;
-            --text-secondary: #94a3b8;
-            --text-muted: #64748b;
-            --accent-primary: #6366f1;
-            --accent-secondary: #38bdf8;
+            --bg-main: #09090b;
+            --bg-card: #111114;
+            --bg-elevated: #18181b;
+            --bg-input: #09090b;
+            --border-subtle: #1f1f23;
+            --border-highlight: #27272a;
+            --text-primary: #fafafa;
+            --text-secondary: #a1a1aa;
+            --text-muted: #71717a;
+            --accent-primary: #6d28d9;
+            --accent-secondary: #e4e4e7;
             --accent-success: #10b981;
             --accent-warning: #f59e0b;
             --accent-danger: #ef4444;
             --accent-purple: #a855f7;
+            --sidebar-w: 220px;
+            --topbar-h: 52px;
         }
 
         * {
             margin: 0;
             padding: 0;
             box-sizing: border-box;
+            scrollbar-width: thin;
+            scrollbar-color: #27272a transparent;
         }
 
+        *::-webkit-scrollbar {
+            width: 5px;
+            height: 5px;
+        }
+
+        *::-webkit-scrollbar-track {
+            background: transparent;
+        }
+
+        *::-webkit-scrollbar-thumb {
+            background: #27272a;
+            border-radius: 3px;
+        }
+
+        *::-webkit-scrollbar-thumb:hover {
+            background: #3f3f46;
+        }
+
+        html,
         body {
             font-family: 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif;
-            background: radial-gradient(circle at top right, #1e1b4b 0%, var(--bg-main) 45%, #090d16 100%);
+            background: var(--bg-main);
             color: var(--text-primary);
             min-height: 100vh;
-            padding: 24px;
+            min-height: 100dvh;
+            padding: 0;
             line-height: 1.5;
+            overflow-x: hidden;
+            -webkit-tap-highlight-color: transparent;
+        }
+
+        body.sidebar-collapsed {
+            --sidebar-w: 60px;
         }
 
         .container {
-            max-width: 1440px;
-            margin: 0 auto;
+            width: 100%;
+            max-width: 100%;
+            margin: 0;
+            padding-top: var(--topbar-h);
+            padding-left: 0;
+            transition: padding-left 0.18s ease;
+        }
+
+        @media (min-width: 1024px) {
+            .container {
+                padding-left: var(--sidebar-w);
+            }
         }
 
         /* Header & Top Bar */
@@ -776,12 +816,12 @@
         }
 
         .person-select {
-            display: flex;
-            flex-direction: column;
-            gap: 10px;
-            max-height: 340px;
-            overflow-y: auto;
-            padding-right: 4px;
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(min(100%, 210px), 1fr));
+            gap: 8px;
+            max-height: none;
+            overflow: visible;
+            padding-right: 0;
         }
 
         .person-option {
@@ -1183,116 +1223,352 @@
             border-color: var(--accent-primary);
         }
 
-        /* ================= SENTINEL SECURITY CONTROL CENTER ================= */
+        /* ================= SENTINEL SECURITY CONTROL CENTER (RENDER / MISTRAL PITCH-BLACK) ================= */
         .sentinel-topbar {
+            position: fixed;
+            top: 0;
+            left: 0;
+            right: 0;
+            height: var(--topbar-h);
+            z-index: 50;
             display: flex;
             justify-content: space-between;
             align-items: center;
-            gap: 16px;
-            padding: 14px 20px;
-            background: rgba(15, 23, 42, 0.92);
-            border: 1px solid rgba(148, 163, 184, 0.2);
-            border-radius: 14px;
-            margin-bottom: 14px;
-            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
-            flex-wrap: wrap;
+            gap: 12px;
+            padding: 0 16px;
+            background: #09090b;
+            border-bottom: 1px solid #27272a;
+            border-radius: 0;
+            flex-wrap: nowrap;
         }
 
         .sentinel-brand {
             display: flex;
             align-items: center;
-            gap: 12px;
+            gap: 10px;
+            min-width: 0;
+        }
+
+        .mobile-nav-btn {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            width: 32px;
+            height: 32px;
+            border-radius: 4px;
+            border: 1px solid #27272a;
+            background: #111114;
+            color: #fafafa;
+            cursor: pointer;
+            flex-shrink: 0;
         }
 
         .sentinel-logo {
-            font-size: 1.35rem;
-            font-weight: 800;
-            letter-spacing: 0.12em;
-            color: #f8fafc;
+            font-size: 0.94rem;
+            font-weight: 700;
+            letter-spacing: 0.02em;
+            color: #fafafa;
+            white-space: nowrap;
         }
 
         .sentinel-sub {
             font-size: 0.78rem;
-            color: #94a3b8;
+            color: #71717a;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
         }
 
         .sentinel-status-right {
             display: flex;
             align-items: center;
-            gap: 14px;
-            flex-wrap: wrap;
+            gap: 10px;
+            flex-shrink: 0;
         }
 
         .security-state-pill {
             display: inline-flex;
             align-items: center;
-            gap: 8px;
-            padding: 6px 14px;
-            border-radius: 999px;
-            font-size: 0.8rem;
-            font-weight: 700;
-            letter-spacing: 0.06em;
-            background: rgba(16, 185, 129, 0.14);
+            gap: 7px;
+            padding: 4px 10px;
+            border-radius: 4px;
+            font-size: 0.74rem;
+            font-weight: 600;
+            letter-spacing: 0.02em;
+            background: #064e3b;
             color: #34d399;
-            border: 1px solid rgba(16, 185, 129, 0.35);
+            border: 1px solid #065f46;
+            white-space: nowrap;
         }
 
         .security-state-pill.alert {
-            background: rgba(239, 68, 68, 0.16);
-            color: #f87171;
-            border-color: rgba(239, 68, 68, 0.45);
+            background: #7f1d1d;
+            color: #fca5a5;
+            border-color: #991b1b;
         }
 
         .sentinel-clock {
             font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-            font-size: 0.92rem;
+            font-size: 0.8rem;
             font-weight: 600;
-            color: #cbd5e1;
+            color: #a1a1aa;
+            white-space: nowrap;
         }
 
         .sentinel-nav {
+            position: fixed;
+            top: var(--topbar-h);
+            left: 0;
+            bottom: 0;
+            width: 240px;
+            z-index: 45;
             display: flex;
-            gap: 6px;
-            flex-wrap: wrap;
-            padding: 8px;
-            background: rgba(15, 23, 42, 0.75);
-            border: 1px solid rgba(148, 163, 184, 0.16);
-            border-radius: 12px;
-            margin-bottom: 18px;
+            flex-direction: column;
+            gap: 2px;
+            padding: 10px;
+            background: #09090b;
+            border-right: 1px solid #27272a;
+            overflow-y: auto;
+            scrollbar-width: none;
+            transform: translateX(-100%);
+            transition: transform 0.2s ease, width 0.18s ease;
+        }
+
+        .sentinel-nav::-webkit-scrollbar {
+            display: none;
+        }
+
+        .sentinel-nav.mobile-open {
+            transform: translateX(0);
+        }
+
+        .mobile-nav-backdrop {
+            display: none;
+            position: fixed;
+            inset: var(--topbar-h) 0 0 0;
+            background: rgba(0, 0, 0, 0.72);
+            z-index: 40;
+        }
+
+        .mobile-nav-backdrop.active {
+            display: block;
+        }
+
+        .nav-section-label {
+            font-size: 0.67rem;
+            font-weight: 700;
+            letter-spacing: 0.08em;
+            text-transform: uppercase;
+            color: #52525b;
+            padding: 10px 10px 4px;
         }
 
         .nav-tab {
             background: transparent;
             border: 1px solid transparent;
-            color: #94a3b8;
-            padding: 8px 14px;
-            border-radius: 8px;
-            font-size: 0.86rem;
-            font-weight: 600;
+            color: #a1a1aa;
+            padding: 7px 10px;
+            border-radius: 4px;
+            font-size: 0.83rem;
+            font-weight: 500;
             cursor: pointer;
-            transition: all 0.15s ease;
-            display: inline-flex;
+            transition: background 0.12s ease, color 0.12s ease;
+            display: flex;
             align-items: center;
-            gap: 6px;
+            gap: 9px;
+            width: 100%;
+            text-align: left;
+            white-space: nowrap;
         }
 
         .nav-tab:hover {
-            color: #f1f5f9;
-            background: rgba(148, 163, 184, 0.1);
+            color: #fafafa;
+            background: #18181b;
         }
 
         .nav-tab.active {
-            background: linear-gradient(135deg, #4f46e5 0%, #6366f1 100%);
-            color: #ffffff;
-            box-shadow: 0 4px 12px rgba(99, 102, 241, 0.3);
+            background: #3b0764;
+            color: #e9d5ff;
+            border-color: #581c87;
+        }
+
+        .nav-collapse-btn {
+            margin-top: auto;
+            border-top: 1px solid #1f1f23;
+            padding-top: 8px;
         }
 
         .page-view {
             display: none;
+            padding: 20px 24px;
+            max-width: 100%;
+            width: 100%;
         }
 
         .page-view.active {
             display: block;
+        }
+
+        .mobile-bottom-nav {
+            display: none;
+        }
+
+        @media (min-width: 1024px) {
+            .mobile-nav-btn {
+                display: none;
+            }
+
+            .sentinel-nav {
+                width: var(--sidebar-w);
+                transform: translateX(0);
+            }
+
+            body.sidebar-collapsed .nav-label,
+            body.sidebar-collapsed .nav-section-label,
+            body.sidebar-collapsed #navPeopleCount {
+                display: none;
+            }
+
+            body.sidebar-collapsed .nav-tab {
+                justify-content: center;
+                padding: 8px 6px;
+            }
+
+            .page-view {
+                padding: 22px 26px;
+            }
+        }
+
+        @media (max-width: 1023px) {
+            .page-view {
+                padding: 14px 14px 72px;
+            }
+
+            .sentinel-sub {
+                display: none;
+            }
+
+            .settings-grid,
+            .devices-grid {
+                grid-template-columns: 1fr !important;
+            }
+        }
+
+        @media (max-width: 640px) {
+            .sentinel-clock {
+                display: none;
+            }
+
+            .card {
+                padding: 14px !important;
+            }
+
+            .merge-selector {
+                grid-template-columns: 1fr !important;
+                gap: 12px !important;
+            }
+
+            .setting-row {
+                flex-wrap: wrap;
+                gap: 8px;
+            }
+
+            .slider-wrap {
+                max-width: 100%;
+                width: 100%;
+            }
+
+            .mobile-bottom-nav {
+                display: flex;
+                position: fixed;
+                bottom: 0;
+                left: 0;
+                right: 0;
+                height: 54px;
+                background: #09090b;
+                border-top: 1px solid #27272a;
+                z-index: 44;
+                justify-content: space-around;
+                align-items: center;
+            }
+
+            .mobile-bottom-btn {
+                flex: 1;
+                height: 100%;
+                background: transparent;
+                border: none;
+                color: #a1a1aa;
+                font-size: 0.7rem;
+                font-weight: 600;
+                display: flex;
+                flex-direction: column;
+                align-items: center;
+                justify-content: center;
+                gap: 2px;
+                cursor: pointer;
+            }
+
+            .mobile-bottom-btn.active {
+                color: #e9d5ff;
+                background: rgba(109, 40, 217, 0.16);
+            }
+        }
+
+        table {
+            max-width: 100%;
+        }
+
+        .card {
+            background: #111114;
+            border: 1px solid #27272a;
+            border-radius: 6px;
+            box-shadow: none;
+            max-width: 100%;
+        }
+
+        .stat-box,
+        .status-row {
+            background: #09090b;
+            border: 1px solid #27272a;
+            border-radius: 4px;
+        }
+
+        .btn {
+            border-radius: 4px;
+            box-shadow: none;
+            transform: none !important;
+        }
+
+        .btn-primary {
+            background: #6d28d9;
+            border-color: #7c3aed;
+            box-shadow: none;
+        }
+
+        .btn-primary:hover {
+            background: #7c3aed;
+        }
+
+        .btn-secondary {
+            background: #18181b;
+            border-color: #27272a;
+        }
+
+        .status-badge-live {
+            border-radius: 4px;
+            padding: 4px 10px;
+        }
+
+        .status-badge-live.online {
+            background: #064e3b;
+            border-color: #065f46;
+            color: #34d399;
+        }
+
+        .status-badge-live.offline {
+            background: #7f1d1d;
+            border-color: #991b1b;
+            color: #fca5a5;
         }
 
         .overview-top-grid {
@@ -1483,11 +1759,14 @@
         <!-- SENTINEL SECURITY CONTROL CENTER TOPBAR -->
         <div class="sentinel-topbar">
             <div class="sentinel-brand">
-                <span style="font-size: 1.5rem;">🛡️</span>
-                <div>
-                    <div class="sentinel-logo">SENTINEL</div>
-                    <div class="sentinel-sub">Smart Door Entry &amp; Security Control Center (ESP32-CAM + ESP32-WROOM)
-                    </div>
+                <button class="mobile-nav-btn" id="mobileNavToggle" onclick="toggleMobileNav()" title="Menu" aria-label="Menu">☰</button>
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" style="flex-shrink:0;">
+                    <rect x="2" y="2" width="20" height="20" rx="4" fill="#18181b" stroke="#27272a" stroke-width="1.5"/>
+                    <path d="M7 15L12 6L17 15H7Z" fill="#a855f7"/>
+                </svg>
+                <div style="min-width:0;">
+                    <div class="sentinel-logo">Sentinel <span style="color:#52525b;font-weight:400;">/</span> <span id="topbarBreadcrumb" style="color:#a1a1aa;font-weight:500;">Overview</span></div>
+                    <div class="sentinel-sub" id="viewportModeLabel">ESP32-CAM + ESP32-WROOM</div>
                 </div>
             </div>
             <div class="sentinel-status-right">
@@ -1499,20 +1778,35 @@
             </div>
         </div>
 
-        <!-- MULTI-PAGE NAVIGATION BAR -->
+        <div class="mobile-nav-backdrop" id="mobileNavBackdrop" onclick="toggleMobileNav(false)"></div>
+
+        <!-- MULTI-PAGE NAVIGATION SIDEBAR -->
         <nav class="sentinel-nav" id="sentinelNav">
-            <button class="nav-tab active" data-page="overview" onclick="switchPage('overview')">🛡️ Overview</button>
-            <button class="nav-tab" data-page="camera" onclick="switchPage('camera')">📹 Live Camera</button>
-            <button class="nav-tab" data-page="events" onclick="switchPage('events')">📋 Events</button>
-            <button class="nav-tab" data-page="people" onclick="switchPage('people')">👤 People <span
-                    class="badge-count" id="navPeopleCount">{{ total_persons }}</span></button>
-            <button class="nav-tab" data-page="alerts" onclick="switchPage('alerts')">🔔 Alerts</button>
-            <button class="nav-tab" data-page="devices" onclick="switchPage('devices')">🔌 Devices</button>
-            <button class="nav-tab" data-page="analytics" onclick="switchPage('analytics')">📊 Analytics</button>
-            <button class="nav-tab" data-page="settings" onclick="switchPage('settings')">⚙️ Settings</button>
-            <button class="nav-tab" data-page="models" onclick="switchPage('models')">🧠 Models</button>
-            <button class="nav-tab" data-page="testing" onclick="switchPage('testing')">🧪 Testing</button>
+            <div class="nav-section-label">Workspace</div>
+            <button class="nav-tab active" data-page="overview" onclick="switchPage('overview')" title="Overview"><span>🛡️</span><span class="nav-label">Overview</span></button>
+            <button class="nav-tab" data-page="camera" onclick="switchPage('camera')" title="Live Camera"><span>📹</span><span class="nav-label">Live Camera</span></button>
+            <button class="nav-tab" data-page="events" onclick="switchPage('events')" title="Events"><span>📋</span><span class="nav-label">Events</span></button>
+            <button class="nav-tab" data-page="people" onclick="switchPage('people')" title="People"><span>👤</span><span class="nav-label">People</span> <span class="badge-count" id="navPeopleCount">{{ total_persons }}</span></button>
+            <button class="nav-tab" data-page="alerts" onclick="switchPage('alerts')" title="Alerts"><span>🔔</span><span class="nav-label">Alerts</span></button>
+            <div class="nav-section-label">Infrastructure</div>
+            <button class="nav-tab" data-page="devices" onclick="switchPage('devices')" title="Devices"><span>🔌</span><span class="nav-label">Devices</span></button>
+            <button class="nav-tab" data-page="analytics" onclick="switchPage('analytics')" title="Analytics"><span>📊</span><span class="nav-label">Analytics</span></button>
+            <button class="nav-tab" data-page="models" onclick="switchPage('models')" title="Models"><span>🧠</span><span class="nav-label">Models</span></button>
+            <button class="nav-tab" data-page="testing" onclick="switchPage('testing')" title="Testing"><span>🧪</span><span class="nav-label">Testing</span></button>
+            <button class="nav-tab" data-page="settings" onclick="switchPage('settings')" title="Settings"><span>⚙️</span><span class="nav-label">Settings</span></button>
+            <div class="nav-collapse-btn">
+                <button class="nav-tab" onclick="toggleSidebarCollapse()" title="Collapse / Expand Sidebar"><span>⇄</span><span class="nav-label">Collapse</span></button>
+            </div>
         </nav>
+
+        <!-- MOBILE STICKY BOTTOM NAV (<640px) -->
+        <div class="mobile-bottom-nav" id="mobileBottomNav">
+            <button class="mobile-bottom-btn active" data-page="overview" onclick="switchPage('overview')"><span>🛡️</span><span>Overview</span></button>
+            <button class="mobile-bottom-btn" data-page="camera" onclick="switchPage('camera')"><span>📹</span><span>Camera</span></button>
+            <button class="mobile-bottom-btn" data-page="events" onclick="switchPage('events')"><span>📋</span><span>Events</span></button>
+            <button class="mobile-bottom-btn" data-page="people" onclick="switchPage('people')"><span>👤</span><span>People</span></button>
+            <button class="mobile-bottom-btn" onclick="toggleMobileNav(true)"><span>☰</span><span>More</span></button>
+        </div>
 
         <!-- PAGE 1: OVERVIEW (SECURITY CONTROL CENTER) -->
         <div id="page-overview" class="page-view active">
@@ -1683,7 +1977,7 @@
                         </span>
                     </div>
                     <div style="font-size: 0.85rem; color: #94a3b8; line-height: 1.45; margin-bottom: 12px;">
-                        <strong>Hardware Compute:</strong> DirectML DirectX 12 GPU inference (&le; 40% total CPU
+                        <strong>Hardware Compute:</strong> Hardware-accelerated ONNX inference (&le; 40% total CPU
                         cap).<br>
                         <strong>Function:</strong> Real-time bounding boxes &amp; class names (80 COCO objects) overlaid
                         on live video.
@@ -1711,7 +2005,7 @@
                     <div>
                         <div
                             style="font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.05em; color: #818cf8; font-weight: 600;">
-                            Detected Objects &amp; Bounding Boxes (DirectML GPU)
+                            Detected Objects &amp; Bounding Boxes
                         </div>
                         <div id="vlmLatestCaption"
                             style="font-size: 0.95rem; color: #f1f5f9; font-weight: 500; margin-top: 2px;">
@@ -2479,24 +2773,83 @@
         <div id="page-settings" class="page-view">
             <div id="settingsAiSlot"></div>
 
-            <div class="card" style="padding: 20px; margin-bottom: 20px; border: 1px solid rgba(16, 185, 129, 0.3);">
+            <div class="card" style="padding: 20px; margin-bottom: 20px;">
                 <div class="card-header"
                     style="margin-bottom:10px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
-                    <h2 style="margin:0;">🛡️ Security Hardening &amp; Industrial Readiness</h2>
-                    <button class="btn btn-secondary btn-sm" onclick="loadSecurityHealthz()">🔄 Refresh</button>
+                    <h2 style="margin:0;">⚙️ Hardware Execution Target Switcher &amp; Benchmark</h2>
+                    <span id="settingsExecTargetBadge" style="font-size:0.82rem; color:#38bdf8; font-weight:600;">Active: Auto</span>
                 </div>
+                <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                    <button class="btn btn-secondary btn-sm" data-exec-profile="only_cpu" onclick="runExecProfileSim('only_cpu')">🖥️ Only CPU</button>
+                    <button class="btn btn-secondary btn-sm" data-exec-profile="only_gpu" onclick="runExecProfileSim('only_gpu')">🎮 Only GPU</button>
+                    <button class="btn btn-secondary btn-sm" data-exec-profile="only_npu" onclick="runExecProfileSim('only_npu')">⚡ Only NPU</button>
+                    <button class="btn btn-secondary btn-sm" data-exec-profile="npu_cpu" onclick="runExecProfileSim('npu_cpu')">🔋 NPU + CPU</button>
+                    <button class="btn btn-secondary btn-sm" data-exec-profile="npu_gpu" onclick="runExecProfileSim('npu_gpu')">⚖️ NPU + GPU</button>
+                    <button class="btn btn-secondary btn-sm" data-exec-profile="hybrid_90_10" onclick="runExecProfileSim('hybrid_90_10')">🎯 90:10 (NPU+GPU)</button>
+                    <button class="btn btn-secondary btn-sm" data-exec-profile="cpu_gpu_50_50" onclick="runExecProfileSim('cpu_gpu_50_50')">⚖️ 50:50 (CPU+GPU)</button>
+                    <button class="btn btn-primary btn-sm" data-exec-profile="all" onclick="runExecProfileSim('all')">🌐 All (NPU+GPU+CPU)</button>
+                    <button class="btn btn-secondary btn-sm" onclick="runSim('npu_stress_5s')">🔥 NPU Stress Benchmark (5s)</button>
+                </div>
+            </div>
+
+            <div class="card" style="padding: 20px; margin-bottom: 20px;">
+                <div class="card-header"
+                    style="margin-bottom:10px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+                    <h2 style="margin:0;">🛡️ Zero-Trust SOC &amp; NASA/FBI Hardware Security</h2>
+                    <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+                        <span id="secProtoSafeBadge" style="font-size:0.74rem; padding:3px 8px; border-radius:4px; background:#064e3b; border:1px solid #065f46; color:#34d399;">Protocol Bench: Safe</span>
+                        <button class="btn btn-secondary btn-sm" onclick="loadSecurityHealthz()">🔄 Refresh</button>
+                    </div>
+                </div>
+
+                <!-- 3-Tier Security Level Selector -->
+                <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:12px; padding:10px; border-radius:4px; background:#09090b; border:1px solid #27272a;">
+                    <span style="font-size:0.82rem; color:#a1a1aa; font-weight:600; margin-right:4px;">Security Posture:</span>
+                    <button class="btn btn-secondary btn-sm" id="secTierBasicBtn" onclick="setSecurityTier('basic')">🟢 BASIC</button>
+                    <button class="btn btn-secondary btn-sm" id="secTierMediumBtn" onclick="setSecurityTier('medium')">🟡 MEDIUM (Zero-Trust)</button>
+                    <button class="btn btn-secondary btn-sm" id="secTierMaxxBtn" onclick="setSecurityTier('maxx')">🔴 MAXX (NASA DEFCON-1)</button>
+                    <span style="margin-left:auto; display:flex; gap:6px; flex-wrap:wrap;">
+                        <button class="btn btn-secondary btn-sm" onclick="toggleOtaLock(1)">🔒 Lock OTA</button>
+                        <button class="btn btn-secondary btn-sm" onclick="toggleOtaLock(0)">🔓 Unlock OTA</button>
+                        <button class="btn btn-secondary btn-sm" onclick="clearQuarantine()">🧹 Clear Quarantines</button>
+                    </span>
+                </div>
+
                 <div id="securityPostureGrid" style="font-size:0.83rem; color:#cbd5e1; margin-bottom:14px;">
                     Loading security &amp; readiness telemetry...
                 </div>
-                <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center;">
+
+                <div style="display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-bottom:16px;">
                     <input id="secPinInput" type="password" placeholder="Set User Password / Admin PIN (min 4 chars)"
-                        style="min-width:250px; padding:7px 10px; border-radius:6px; border:1px solid #334155; background:#0f172a; color:#e2e8f0; font-size:0.84rem;">
+                        style="min-width:240px; padding:7px 10px; border-radius:4px; border:1px solid #27272a; background:#09090b; color:#fafafa; font-size:0.84rem;">
                     <label style="display:flex; align-items:center; gap:6px; font-size:0.84rem;">
                         <input type="checkbox" id="secLockLocalhost"> Lock Localhost Too
                     </label>
                     <button class="btn btn-primary btn-sm" onclick="saveAdminPin()">🔐 Save Password / PIN</button>
                     <button class="btn btn-secondary btn-sm" onclick="clearUserPassword()">🔓 Clear Password</button>
                     <button class="btn btn-secondary btn-sm" onclick="rotateApiKey()">🔑 Rotate API Key</button>
+                </div>
+
+                <!-- Lossless Compressed Laptop Log Vault (.log.gz) -->
+                <div style="padding:12px; border-radius:4px; background:#09090b; border:1px solid #27272a;">
+                    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
+                        <div>
+                            <strong style="font-size:0.88rem; color:#fafafa;">📦 Lossless Compressed Laptop Log Vault (.log.gz)</strong>
+                            <div id="vaultStatsLine" style="font-size:0.76rem; color:#a1a1aa; margin-top:2px;">Loading compression stats...</div>
+                        </div>
+                        <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+                            <select id="vaultLogLevelSelect" onchange="setVaultLogLevel(this.value)"
+                                style="padding:5px 8px; border-radius:4px; border:1px solid #27272a; background:#111114; color:#fafafa; font-size:0.8rem;">
+                                <option value="WARNING" selected>Level: WARNING (Default)</option>
+                                <option value="ERROR">Level: ERROR Only</option>
+                                <option value="INFO">Level: INFO</option>
+                                <option value="DEBUG">Level: DEBUG (Verbose)</option>
+                            </select>
+                            <button class="btn btn-secondary btn-sm" onclick="syncVaultLogsNow()">🔄 Sync CAM+WROOM</button>
+                            <a class="btn btn-secondary btn-sm" href="/api/v1/logs/vault/download" style="text-decoration:none;">📥 Download .log.gz</a>
+                        </div>
+                    </div>
+                    <pre id="vaultRecentLogsPre" style="background:#111114; border:1px solid #1f1f23; border-radius:4px; padding:8px; max-height:160px; overflow:auto; font-size:0.74rem; color:#d4d4d8; white-space:pre-wrap;">Waiting for compressed logs...</pre>
                 </div>
             </div>
 
@@ -2771,13 +3124,14 @@
                         <span id="testingExecTargetBadge" style="font-size:0.78rem; color:#38bdf8;">Active: Auto</span>
                     </div>
                     <div style="display: flex; gap: 8px; flex-wrap: wrap;">
-                        <button class="btn btn-secondary btn-sm" onclick="runExecProfileSim('only_cpu')">🖥️ Only CPU</button>
-                        <button class="btn btn-secondary btn-sm" onclick="runExecProfileSim('only_gpu')">🎮 Only GPU</button>
-                        <button class="btn btn-secondary btn-sm" onclick="runExecProfileSim('only_npu')">⚡ Only NPU</button>
-                        <button class="btn btn-secondary btn-sm" onclick="runExecProfileSim('npu_cpu')">🔋 NPU + CPU</button>
-                        <button class="btn btn-secondary btn-sm" onclick="runExecProfileSim('npu_gpu')">⚖️ NPU + GPU</button>
-                        <button class="btn btn-secondary btn-sm" onclick="runExecProfileSim('hybrid_90_10')">🎯 90:10 (NPU+GPU)</button>
-                        <button class="btn btn-primary btn-sm" onclick="runExecProfileSim('all')">🌐 All (NPU+GPU+CPU)</button>
+                        <button class="btn btn-secondary btn-sm" data-exec-profile="only_cpu" onclick="runExecProfileSim('only_cpu')">🖥️ Only CPU</button>
+                        <button class="btn btn-secondary btn-sm" data-exec-profile="only_gpu" onclick="runExecProfileSim('only_gpu')">🎮 Only GPU</button>
+                        <button class="btn btn-secondary btn-sm" data-exec-profile="only_npu" onclick="runExecProfileSim('only_npu')">⚡ Only NPU</button>
+                        <button class="btn btn-secondary btn-sm" data-exec-profile="npu_cpu" onclick="runExecProfileSim('npu_cpu')">🔋 NPU + CPU</button>
+                        <button class="btn btn-secondary btn-sm" data-exec-profile="npu_gpu" onclick="runExecProfileSim('npu_gpu')">⚖️ NPU + GPU</button>
+                        <button class="btn btn-secondary btn-sm" data-exec-profile="hybrid_90_10" onclick="runExecProfileSim('hybrid_90_10')">🎯 90:10 (NPU+GPU)</button>
+                        <button class="btn btn-secondary btn-sm" data-exec-profile="cpu_gpu_50_50" onclick="runExecProfileSim('cpu_gpu_50_50')">⚖️ 50:50 (CPU+GPU)</button>
+                        <button class="btn btn-primary btn-sm" data-exec-profile="all" onclick="runExecProfileSim('all')">🌐 All (NPU+GPU+CPU)</button>
                         <button class="btn btn-secondary btn-sm" onclick="runSim('npu_stress_5s')">🔥 NPU Stress Benchmark (5s)</button>
                     </div>
                 </div>
@@ -2797,6 +3151,10 @@
                         <button class="btn btn-secondary btn-sm" onclick="runSim('espnow_fallback_sim')">📻 ESP-NOW Ch 1 Stress Burst (10x)</button>
                         <button class="btn btn-secondary btn-sm" onclick="runSim('wroom_blackout_sim')">🚨 Simulate WROOM Blackout (10s MP4)</button>
                         <button class="btn btn-secondary btn-sm" onclick="runSim('verify_ledger')">🔐 Verify SHA-256 Evidence Ledger</button>
+                        <button class="btn btn-secondary btn-sm" onclick="runSim('sim_deauth_attack', {val:1})">🛡️ Sim Deauth Attack (PMF + Wake)</button>
+                        <button class="btn btn-secondary btn-sm" onclick="runSim('sim_deauth_attack', {val:0})">✅ Clear Deauth Sim</button>
+                        <button class="btn btn-secondary btn-sm" onclick="runSim('test_hmac_spoof')">🔐 Test HMAC Anti-Spoof &amp; Replay</button>
+                        <button class="btn btn-primary btn-sm" onclick="runSim('run_phase3_pentest')">🏛️ Full Phase 3 Pentest (NASA SOC)</button>
                         <button class="btn btn-secondary btn-sm" onclick="refreshRfChaosStatus()">🔄 Refresh Live RF Telemetry</button>
                     </div>
                     <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap; font-size:0.82rem; color:#cbd5e1; padding-top:8px; border-top:1px solid rgba(255,255,255,0.06);">
@@ -4635,7 +4993,22 @@
             }
 
             if (vlmData && vlmData.active_provider && vlmProviderTag) {
-                vlmProviderTag.textContent = vlmData.gpu_accelerated ? 'DirectML GPU (Radeon 840M)' : 'CPU Mode';
+                vlmProviderTag.textContent = vlmData.active_provider;
+            }
+            if (vlmData && vlmData.active_provider) {
+                ['testingExecTargetBadge', 'settingsExecTargetBadge'].forEach(id => {
+                    const el = document.getElementById(id);
+                    if (el && !el.textContent.startsWith('Switching')) {
+                        el.textContent = 'Active: ' + vlmData.active_provider;
+                    }
+                });
+            }
+            if (vlmData && vlmData.selected_profile) {
+                document.querySelectorAll('[data-exec-profile]').forEach(btn => {
+                    const active = btn.getAttribute('data-exec-profile') === vlmData.selected_profile;
+                    btn.classList.toggle('btn-primary', active);
+                    btn.classList.toggle('btn-secondary', !active);
+                });
             }
         }
 
@@ -4670,7 +5043,7 @@
             });
 
             const captionEl = document.getElementById('vlmLatestCaption');
-            if (captionEl) captionEl.textContent = '⚡ Running DirectML GPU scene analysis on AMD Radeon 840M...';
+            if (captionEl) captionEl.textContent = '⚡ Running hardware-accelerated scene analysis...';
 
             try {
                 const res = await fetch('/api/v1/vlm/describe', {
@@ -5233,6 +5606,46 @@
         });
 
         /* ================= SENTINEL SECURITY CONTROL CENTER JS ================= */
+        function toggleSidebarCollapse() {
+            document.body.classList.toggle('sidebar-collapsed');
+            try {
+                localStorage.setItem('sentinel_sidebar_collapsed', document.body.classList.contains('sidebar-collapsed') ? '1' : '0');
+            } catch (_) {}
+        }
+
+        function toggleMobileNav(forceState) {
+            const nav = document.getElementById('sentinelNav');
+            const bg = document.getElementById('mobileNavBackdrop');
+            if (!nav) return;
+            const open = (typeof forceState === 'boolean') ? forceState : !nav.classList.contains('mobile-open');
+            nav.classList.toggle('mobile-open', open);
+            if (bg) bg.classList.toggle('active', open);
+        }
+
+        function initViewportAdapter() {
+            try {
+                if (localStorage.getItem('sentinel_sidebar_collapsed') === '1' && window.innerWidth >= 1024) {
+                    document.body.classList.add('sidebar-collapsed');
+                }
+            } catch (_) {}
+
+            const applyViewport = () => {
+                const vw = window.visualViewport ? Math.round(window.visualViewport.width) : window.innerWidth;
+                const vh = window.visualViewport ? Math.round(window.visualViewport.height) : window.innerHeight;
+                const mode = vw < 640 ? 'mobile' : (vw < 1024 ? 'tablet' : 'desktop');
+                document.documentElement.dataset.device = mode;
+                document.documentElement.style.setProperty('--app-vw', vw + 'px');
+                document.documentElement.style.setProperty('--app-vh', vh + 'px');
+                const lbl = document.getElementById('viewportModeLabel');
+                if (lbl) lbl.textContent = `${mode.toUpperCase()} · ${vw}×${vh}`;
+                if (vw >= 1024) toggleMobileNav(false);
+            };
+            applyViewport();
+            window.addEventListener('resize', applyViewport, { passive: true });
+            window.addEventListener('orientationchange', applyViewport, { passive: true });
+            if (window.visualViewport) window.visualViewport.addEventListener('resize', applyViewport, { passive: true });
+        }
+
         let currentSentinelPage = 'overview';
 
         function switchPage(pageId) {
@@ -5247,6 +5660,18 @@
             document.querySelectorAll('.nav-tab').forEach(btn => {
                 btn.classList.toggle('active', btn.dataset.page === pageId);
             });
+            document.querySelectorAll('.mobile-bottom-btn').forEach(btn => {
+                btn.classList.toggle('active', btn.dataset.page === pageId);
+            });
+
+            const pageLabels = {
+                overview: 'Overview', camera: 'Live Camera', events: 'Events', people: 'People',
+                alerts: 'Alerts', devices: 'Devices', analytics: 'Analytics', settings: 'Settings',
+                models: 'Models', testing: 'Testing'
+            };
+            const bc = document.getElementById('topbarBreadcrumb');
+            if (bc) bc.textContent = pageLabels[pageId] || pageId;
+            toggleMobileNav(false);
 
             // Reparent the single live MJPEG stream card between Overview and Live Camera
             const streamCard = document.getElementById('liveStreamCard');
@@ -5291,7 +5716,8 @@
             moveInto('notifyConfigPanel', 'settingsNotifySlot', 'block');
             moveInto('cameraSettingsPanel', 'cameraPageSettingsSlot');
             moveInto('duplicateReviewPanel', 'peopleDupMergeSlot');
-            moveInto('mergePanel', 'peopleDupMergeSlot');
+            moveInto('mergeControls', 'peopleDupMergeSlot');
+            initViewportAdapter();
 
             // Ensure toggleCameraSettings spawns the panel right above the live camera box
             const origToggleCam = window.toggleCameraSettings;
@@ -5804,29 +6230,123 @@
 
         async function loadSecurityHealthz() {
             try {
-                const res = await fetch('/api/v1/system/healthz');
+                const [res, sRes, vRes] = await Promise.all([
+                    fetch('/api/v1/system/healthz'),
+                    fetch('/api/v1/security/status'),
+                    fetch('/api/v1/logs/vault'),
+                ]);
                 const d = await res.json();
+                const sec = await sRes.json();
+                const vData = await vRes.json();
                 if (!d.ok) return;
-                const s = d.security || {};
-                const v = d.vlm || {};
+                const s = (sec && sec.ok) ? sec : (d.security || {});
                 const lockEl = document.getElementById('secLockLocalhost');
                 if (lockEl) lockEl.checked = !!s.lock_localhost;
+
+                const lvl = (s.security_level || 'medium').toLowerCase();
+                ['basic', 'medium', 'maxx'].forEach(t => {
+                    const b = document.getElementById('secTier' + t.charAt(0).toUpperCase() + t.slice(1) + 'Btn');
+                    if (b) {
+                        b.className = (t === lvl) ? 'btn btn-primary btn-sm' : 'btn btn-secondary btn-sm';
+                    }
+                });
+
+                const camSec = s.cam_security || {};
+                const pmf = (camSec.deauth_shield || {});
+                const hw = (camSec.hw_security || {});
+                const pw = s.node_power_watch || {};
                 const box = document.getElementById('securityPostureGrid');
                 if (box) {
                     const th = Object.entries(d.threads || {}).map(([k, ok]) => `${k}: ${ok ? '🟢' : '🔴'}`).join(' | ');
                     box.innerHTML = `
-                        <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(180px, 1fr)); gap:8px; margin-bottom:8px;">
-                            <div style="padding:8px; border-radius:8px; background:rgba(15,23,42,0.6);"><strong>Uptime:</strong> ${d.uptime_s}s</div>
-                            <div style="padding:8px; border-radius:8px; background:rgba(15,23,42,0.6);"><strong>RAM / Disk:</strong> ${d.process_rss_mb ?? '--'} MB | ${d.disk_free_gb} GB free</div>
-                            <div style="padding:8px; border-radius:8px; background:rgba(15,23,42,0.6);"><strong>CPU / GPU / NPU:</strong> ${d.cpu_pct ?? '--'}% | ${d.gpu_pct ?? 0}% | ${d.npu_pct ?? 0}%</div>
-                            <div style="padding:8px; border-radius:8px; background:rgba(15,23,42,0.6);"><strong>PIN / API Key:</strong> ${s.pin_configured ? 'Set' : 'Open (LAN protected)'} | <code>${s.api_key_preview}</code></div>
+                        <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(min(100%, 195px), 1fr)); gap:8px; margin-bottom:8px;">
+                            <div style="padding:8px; border-radius:4px; background:#09090b; border:1px solid #27272a;"><strong>Tier / Rate Limit:</strong> ${lvl.toUpperCase()} | ${s.rate_limiter}</div>
+                            <div style="padding:8px; border-radius:4px; background:#09090b; border:1px solid #27272a;"><strong>RAM / Disk:</strong> ${d.process_rss_mb ?? '--'} MB | ${d.disk_free_gb} GB free</div>
+                            <div style="padding:8px; border-radius:4px; background:#09090b; border:1px solid #27272a;"><strong>CPU / GPU / NPU:</strong> ${d.cpu_pct ?? '--'}% | ${d.gpu_pct ?? 0}% | ${d.npu_pct ?? 0}%</div>
+                            <div style="padding:8px; border-radius:4px; background:#09090b; border:1px solid #27272a;"><strong>802.11w PMF / Deauth:</strong> ${pmf.pmf_80211w ? 'ON' : 'OFF'} | Bursts: ${pmf.deauth_bursts || 0}</div>
+                            <div style="padding:8px; border-radius:4px; background:#09090b; border:1px solid #27272a;"><strong>HMAC / OTA Lock:</strong> Spoofs: ${(camSec.spoof_blocked || 0) + (s.cluster_spoof_blocked || 0)} | OTA: ${camSec.ota_locked ? '🔒' : '🔓'}</div>
+                            <div style="padding:8px; border-radius:4px; background:#09090b; border:1px solid #27272a;"><strong>Surge / Power-On:</strong> CAM=${(pw.cam || {}).last_reset || '--'} (${(pw.cam || {}).power_events || 0}x) | WROOM=${(pw.wroom || {}).online ? 'ON' : 'OFF'}</div>
+                            <div style="padding:8px; border-radius:4px; background:#09090b; border:1px solid #27272a;"><strong>eFuse HW:</strong> FlashEnc=${hw.flash_enc ? 'ON' : 'OFF'} | SecBoot=${hw.secure_boot ? 'ON' : 'OFF'}</div>
+                            <div style="padding:8px; border-radius:4px; background:#09090b; border:1px solid #27272a;"><strong>Honeypot / Hijacks:</strong> Trips: ${s.honeypot_trips || 0} | Bans: ${(s.quarantined_ips || []).length} | Hijacks: ${s.session_hijacks_blocked || 0}</div>
                         </div>
-                        <div style="font-size:0.78rem; color:#94a3b8;">Threads: ${th} | Blocked Requests: ${s.blocked_requests || 0} | Rate Limiter: ${s.rate_limiter}</div>
+                        <div style="font-size:0.78rem; color:#a1a1aa;">Threads: ${th} | Blocked: ${s.blocked_requests || 0} | API Key: <code>${s.api_key_preview}</code></div>
                     `;
+                }
+
+                if (vData && vData.ok && vData.stats) {
+                    const vs = vData.stats;
+                    const lvSel = document.getElementById('vaultLogLevelSelect');
+                    if (lvSel && vs.level) lvSel.value = vs.level;
+                    const vLine = document.getElementById('vaultStatsLine');
+                    if (vLine) {
+                        vLine.textContent = `${vs.file} | ${vs.format} | Compressed: ${vs.compressed_bytes} B (Saved ${vs.saved_pct}%) | Entries: ${vs.entries_written}`;
+                    }
+                    const pre = document.getElementById('vaultRecentLogsPre');
+                    if (pre && Array.isArray(vData.recent)) {
+                        pre.textContent = vData.recent.length ? vData.recent.join('\n') : 'No compressed WARNING+ entries yet.';
+                        pre.scrollTop = pre.scrollHeight;
+                    }
                 }
             } catch (e) {
                 console.error('loadSecurityHealthz error', e);
             }
+        }
+
+        async function setSecurityTier(level) {
+            try {
+                const res = await fetch('/api/v1/security/level', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ security_level: level }),
+                });
+                const d = await res.json();
+                if (d.ok) {
+                    showToast(`Security posture switched to ${level.toUpperCase()}`, 'success');
+                    loadSecurityHealthz();
+                } else {
+                    showToast(d.error || 'Failed to switch security tier', 'error');
+                }
+            } catch (e) {
+                showToast('Error: ' + e.message, 'error');
+            }
+        }
+
+        async function clearQuarantine() {
+            const res = await fetch('/api/v1/security/quarantine/clear', { method: 'POST' });
+            const d = await res.json();
+            showToast(`Cleared ${d.cleared || 0} quarantined IPs`, 'success');
+            loadSecurityHealthz();
+        }
+
+        async function toggleOtaLock(val) {
+            await fetch('/api/testing/simulate', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ action: 'toggle_ota_lock', val }),
+            });
+            showToast(val ? 'OTA Port 3232 LOCKED' : 'OTA Port 3232 UNLOCKED', 'success');
+            loadSecurityHealthz();
+        }
+
+        async function setVaultLogLevel(level) {
+            await fetch('/api/v1/logs/vault', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ log_level: level }),
+            });
+            showToast(`Compressed log level set to ${level}`, 'success');
+            loadSecurityHealthz();
+        }
+
+        async function syncVaultLogsNow() {
+            const res = await fetch('/api/v1/logs/vault', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ sync_now: true }),
+            });
+            const d = await res.json();
+            showToast(`Synced CAM (${d.synced?.cam || 0}) & WROOM (${d.synced?.wroom || 0}) logs to .log.gz`, 'success');
+            loadSecurityHealthz();
         }
         setInterval(() => {
             if (typeof currentSentinelPage !== 'undefined' && currentSentinelPage === 'settings') {
@@ -5949,7 +6469,7 @@
             return `Completed in ${lat}`;
         }
 
-        async function runSim(action) {
+        async function runSim(action, extra = {}) {
             const badge = document.getElementById('testingLastLatency');
             const imgWrap = document.getElementById('testingImagePreviewWrap');
             const imgEl = document.getElementById('testingImagePreview');
@@ -5959,7 +6479,7 @@
                 const res = await fetch('/api/testing/simulate', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ action })
+                    body: JSON.stringify({ action, ...extra })
                 });
                 const d = await res.json();
                 if (badge) badge.textContent = (d.ok ? '✅ ' : '❌ ') + (d.latency_ms !== undefined ? d.latency_ms + ' ms' : 'Done');
@@ -6009,9 +6529,11 @@
         }
 
         async function runExecProfileSim(profile) {
-            const badge = document.getElementById('testingExecTargetBadge');
+            const badges = ['testingExecTargetBadge', 'settingsExecTargetBadge']
+                .map(id => document.getElementById(id))
+                .filter(Boolean);
             const latBadge = document.getElementById('testingLastLatency');
-            if (badge) badge.textContent = 'Switching to ' + profile + '...';
+            badges.forEach(b => { b.textContent = 'Switching to ' + profile + '...'; });
             try {
                 const res = await fetch('/api/testing/simulate', {
                     method: 'POST',
@@ -6021,14 +6543,27 @@
                 const d = await res.json();
                 if (latBadge) latBadge.textContent = (d.ok ? '✅ ' : '❌ ') + (d.latency_ms !== undefined ? d.latency_ms + ' ms' : 'Done');
                 if (d.ok) {
-                    if (badge) badge.textContent = `Active: ${d.label} (${d.infer_ms} ms)`;
+                    const activeLabel = d.active_provider || d.label;
+                    badges.forEach(b => { b.textContent = `Active: ${activeLabel} (${d.infer_ms} ms)`; });
+                    document.querySelectorAll('[data-exec-profile]').forEach(btn => {
+                        const active = btn.getAttribute('data-exec-profile') === profile;
+                        btn.classList.toggle('btn-primary', active);
+                        btn.classList.toggle('btn-secondary', !active);
+                    });
+                    if (typeof updateVlmUI === 'function') {
+                        updateVlmUI(typeof vlmActive !== 'undefined' ? vlmActive : true, {
+                            active_provider: activeLabel,
+                            selected_profile: profile,
+                            gpu_accelerated: profile !== 'only_cpu'
+                        });
+                    }
                     appendTestLog('PASS', 'EXEC_TARGET', `${d.label} | Obj=[${(d.vlm_providers||[]).join(',')}] | Face=[${(d.face_providers||[]).join(',')}] | 1-frame=${d.infer_ms} ms (switch ${d.latency_ms} ms)`);
                 } else {
-                    if (badge) badge.textContent = 'Error';
+                    badges.forEach(b => { b.textContent = 'Error'; });
                     appendTestLog('FAIL', 'EXEC_TARGET', d.error || 'Failed to switch execution profile');
                 }
             } catch (e) {
-                if (badge) badge.textContent = 'Error';
+                badges.forEach(b => { b.textContent = 'Error'; });
                 appendTestLog('ERR', 'EXEC_TARGET', String(e));
             }
         }

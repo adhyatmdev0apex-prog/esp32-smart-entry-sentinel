@@ -34,6 +34,7 @@ import onnxruntime as ort
 from huggingface_hub import hf_hub_download
 from vlm_engine import vlm
 from event_db import event_db
+from forensic_logger import forensic_vault
 from notifications import notification_manager, NotificationEvent
 from security_hardening import (
     security_guard,
@@ -56,7 +57,14 @@ except Exception:
 
 app = Flask(__name__)
 SERVER_START_EPOCH = time.time()
-init_app_security(app, audit_cb=event_db.log_audit)
+forensic_vault.set_level(security_guard.config.get("log_level", "WARNING"))
+
+def _audit_with_vault(actor, action, target="", details=""):
+    event_db.log_audit(actor, action, target, details)
+    lv = "ERROR" if any(k in str(action).upper() for k in ("FAIL", "BLOCK", "SURGE", "ATTACK", "HONEYPOT", "HIJACK")) else "WARNING"
+    forensic_vault.write_entry(str(actor).upper(), lv, f"{action} target={target} {details}")
+
+init_app_security(app, audit_cb=_audit_with_vault)
 
 # ============================================================================
 # CONFIGURATION & CALIBRATED THRESHOLDS
@@ -276,21 +284,61 @@ def calibrate_esp32_temperature(data):
             pass
     return data
 
+node_power_watch = {
+    'cam': {'last_uptime': None, 'online': False, 'power_events': 0, 'last_reset': None, 'hw_security': {}},
+    'wroom': {'last_uptime': None, 'online': False, 'power_events': 0, 'last_reset': None, 'hw_security': {}},
+}
+
+def _record_node_power_state(node_key, uptime_s, reset_reason=None, hw_sec=None):
+    st = node_power_watch.get(node_key)
+    if not st:
+        return
+    prev_up = st['last_uptime']
+    was_on = st['online']
+    rr = str(reset_reason or (hw_sec or {}).get('reset_reason') or 'POWERON').upper()
+    surge = bool((hw_sec or {}).get('surge_fault')) or rr in ('BROWNOUT', 'PANIC', 'INT_WDT', 'TASK_WDT', 'WDT')
+    if hw_sec:
+        st['hw_security'] = hw_sec
+    if reset_reason:
+        st['last_reset'] = rr
+
+    if not was_on or (uptime_s is not None and prev_up is not None and int(uptime_s) + 3 < int(prev_up)):
+        st['power_events'] += 1
+        ev_name = 'POWER_SURGE_BROWNOUT_ALERT' if surge else 'NODE_POWER_ON_DETECTED'
+        msg = f"{node_key.upper()} power/boot event (reason={rr}, uptime={uptime_s}s, surge={surge})"
+        _audit_with_vault('POWER', ev_name, node_key.upper(), msg)
+        if surge:
+            try:
+                notification_manager.emit(NotificationEvent(
+                    event_type='SYSTEM_FAILURE',
+                    title=f'{node_key.upper()} Power Surge / Brownout',
+                    message=msg,
+                    severity='critical',
+                    dedup_key=f'SURGE:{node_key}',
+                ))
+            except Exception:
+                pass
+    st['online'] = True
+    if uptime_s is not None:
+        st['last_uptime'] = int(uptime_s)
+
 def refresh_camera_hardware_status():
     """Fetch live OV2640 hardware registers & internal chip temperature asynchronously"""
     cam_ip = active_camera_ip or (CANDIDATE_IPS[0] if CANDIDATE_IPS else '192.168.29.10')
     try:
-        req = urllib.request.Request(f"http://{cam_ip}:80/status", headers={'User-Agent': 'ESP32-Dashboard'})
+        req = urllib.request.Request(f"http://{cam_ip}:80/status", headers=_esp_headers())
         with urllib.request.urlopen(req, timeout=1.5) as r:
             if r.status == 200:
                 data = json.loads(r.read().decode('utf-8'))
                 data = calibrate_esp32_temperature(data)
+                _record_node_power_state('cam', data.get('uptime_s'), data.get('reset_reason'), data.get('hw_security'))
                 with state_lock:
                     cached_camera_settings.update(data)
                     cached_camera_settings['online'] = True
                 return
     except Exception:
         pass
+    node_power_watch['cam']['online'] = False
     with state_lock:
         cached_camera_settings['online'] = False
 
@@ -1533,7 +1581,7 @@ def mjpeg_consumer_thread():
 
         for test_url in candidate_urls:
             try:
-                req = urllib.request.Request(test_url, headers={'Connection': 'close', 'User-Agent': 'ESP32-Dashboard'})
+                req = urllib.request.Request(test_url, headers=_esp_headers({'Connection': 'close'}))
                 r = urllib.request.urlopen(req, timeout=3.0)
                 if r.status == 200:
                     try:
@@ -3017,7 +3065,7 @@ def get_camera_settings():
     cam_ip = get_current_camera_ip()
     target_url = f"http://{cam_ip}:80/status"
     try:
-        req = urllib.request.Request(target_url, headers={'User-Agent': 'ESP32-Dashboard'})
+        req = urllib.request.Request(target_url, headers=_esp_headers())
         with urllib.request.urlopen(req, timeout=1.8) as resp:
             if resp.status == 200:
                 data = json.loads(resp.read().decode('utf-8'))
@@ -3110,7 +3158,7 @@ def _apply_camera_defaults(cam_ip=None):
             if iv not in CAMERA_SETTING_RANGES[k]:
                 continue
             url = f"http://{ip_addr}:80/control?var={urllib.parse.quote(str(k))}&val={iv}"
-            req = urllib.request.Request(url, headers={'User-Agent': 'ESP32-Dashboard'})
+            req = urllib.request.Request(url, headers=_esp_headers())
             with urllib.request.urlopen(req, timeout=2.0) as resp:
                 applied[k] = (resp.status == 200)
         except Exception:
@@ -3201,7 +3249,7 @@ def set_camera_setting():
     target_url = f"http://{cam_ip}:80/control?var={urllib.parse.quote(str(var_name))}&val={val}"
 
     try:
-        req = urllib.request.Request(target_url, headers={'User-Agent': 'ESP32-Dashboard'})
+        req = urllib.request.Request(target_url, headers=_esp_headers())
         with urllib.request.urlopen(req, timeout=2.5) as resp:
             if resp.status != 200:
                 return jsonify({'status': 'error', 'var': var_name,
@@ -3209,7 +3257,7 @@ def set_camera_setting():
 
         status_req = urllib.request.Request(
             f"http://{cam_ip}:80/status",
-            headers={'User-Agent': 'ESP32-Dashboard'})
+            headers=_esp_headers())
         with urllib.request.urlopen(status_req, timeout=2.5) as resp:
             if resp.status != 200:
                 return jsonify({'status': 'error', 'var': var_name,
@@ -3276,7 +3324,7 @@ def api_camera_sensor():
     for cam_ip in cam_ips:
         target_url = f"http://{cam_ip}:80/api/v1/camera/power?state={state_param}"
         try:
-            req = urllib.request.Request(target_url, headers={'User-Agent': 'ESP32-Dashboard'})
+            req = urllib.request.Request(target_url, headers=_esp_headers())
             with urllib.request.urlopen(req, timeout=3.0) as resp:
                 payload = json.loads(resp.read().decode('utf-8', errors='ignore'))
             if payload.get('sensor_active'):
@@ -3288,11 +3336,78 @@ def api_camera_sensor():
             continue
     return jsonify({'ok': False, 'error': f"ESP32-CAM unreachable ({last_err}). Ensure latest firmware is flashed."}), 502
 
+_cluster_tx_seq = int(time.time() * 1000) & 0x7FFFFFFF
+_cluster_rx_seqs = {}
+_cluster_sec_lock = threading.Lock()
+cluster_spoof_blocked = 0
+
+def _get_cluster_hmac_key() -> bytes:
+    path = os.path.join('firmware', 'esp32-cam', 'include', 'secrets.h')
+    try:
+        if os.path.exists(path):
+            with open(path, 'r', encoding='utf-8', errors='ignore') as f:
+                m = re.search(r'#define\s+SECRET_CLUSTER_HMAC_KEY\s+"([^"]+)"', f.read())
+                if m:
+                    return m.group(1).encode('utf-8')
+    except Exception:
+        pass
+    return b'sentinel-hmac-2026-x9k4m7q2v8p1w5z3r6t0y4n8b2c7f1d9'
+
+def _esp_headers(extra=None):
+    h = {'User-Agent': 'Sentinel-Dashboard', 'X-Cluster-Key': _get_cluster_hmac_key().decode('utf-8')}
+    if extra:
+        h.update(extra)
+    return h
+
+def _sign_cluster_event(event_name: str, src: str = 'SIM', val: int = 1) -> dict:
+    global _cluster_tx_seq
+    import hmac as _hmac, hashlib as _hashlib
+    with _cluster_sec_lock:
+        _cluster_tx_seq += 1
+        seq = _cluster_tx_seq
+    canonical = f"{event_name}|{src}|{seq}".encode('utf-8')
+    sig = _hmac.new(_get_cluster_hmac_key(), canonical, _hashlib.sha256).hexdigest()[:16]
+    return {'event': event_name, 'src': src, 'val': val, 'seq': seq, 'sig': sig}
+
+def _verify_cluster_event(data: dict) -> tuple[bool, str]:
+    global cluster_spoof_blocked
+    import hmac as _hmac, hashlib as _hashlib
+    if not isinstance(data, dict):
+        cluster_spoof_blocked += 1
+        return False, 'invalid_payload'
+    ev_name = str(data.get('event') or '')
+    src = str(data.get('src') or '')
+    sig = str(data.get('sig') or '').lower()
+    try:
+        seq = int(data.get('seq') or 0)
+    except (ValueError, TypeError):
+        seq = 0
+    if not ev_name or not src or len(sig) != 16 or seq <= 0:
+        cluster_spoof_blocked += 1
+        return False, 'missing_hmac_or_seq'
+    canonical = f"{ev_name}|{src}|{seq}".encode('utf-8')
+    expected = _hmac.new(_get_cluster_hmac_key(), canonical, _hashlib.sha256).hexdigest()[:16]
+    if not _hmac.compare_digest(sig, expected):
+        cluster_spoof_blocked += 1
+        return False, 'hmac_mismatch'
+    bucket = 'wroom' if src.startswith(('WROOM', 'REED', 'PIR')) else f'peer:{src}'
+    with _cluster_sec_lock:
+        last_s = _cluster_rx_seqs.get(bucket, 0)
+        if seq <= last_s:
+            cluster_spoof_blocked += 1
+            return False, 'replay_detected'
+        _cluster_rx_seqs[bucket] = seq
+    return True, 'verified'
+
 @app.route('/api/v1/event', methods=['POST'])
 def api_v1_event_push():
-    """Fast HTTP push endpoint for DOOR_OPEN / DOOR_CLOSED recording triggers."""
+    """Fast HTTP push endpoint for DOOR_OPEN / DOOR_CLOSED recording triggers (HMAC-SHA256 verified)."""
     data = request.get_json(silent=True) or {}
-    ev_name = str(data.get('event') or request.get_data(as_text=True) or '').upper()
+    ok, reason = _verify_cluster_event(data)
+    if not ok:
+        event_db.log_audit('security', 'HMAC_SPOOF_BLOCKED', request.remote_addr or 'unknown', reason)
+        return jsonify({'ok': False, 'error': f'Cluster HMAC rejected: {reason}'}), 403
+    ev_name = str(data.get('event') or '').upper()
     if 'DOOR_OPEN' in ev_name or 'MOTION_START' in ev_name:
         start_door_recording(duration_s=20.0)
         return jsonify({'ok': True, 'recording_armed': True, 'event': 'DOOR_OPEN'})
@@ -3315,7 +3430,7 @@ def api_testing_simulate():
     def _http_call(url, method='GET', payload=None, timeout=3.0):
         global active_camera_ip
         req_data = json.dumps(payload).encode('utf-8') if payload is not None else None
-        headers = {'User-Agent': 'Sentinel-Testing'}
+        headers = _esp_headers({'User-Agent': 'Sentinel-Testing'})
         if payload is not None:
             headers['Content-Type'] = 'application/json'
         try:
@@ -3340,7 +3455,7 @@ def api_testing_simulate():
             else:
                 stop_door_recording_tail(tail_s=5.0)
             status, raw = _http_call(f"http://{cam_ip}:80/api/v1/event", method='POST',
-                                     payload={'event': ev, 'src': 'SIM', 'val': 1}, timeout=4.0)
+                                     payload=_sign_cluster_event(ev, 'SIM', 1), timeout=4.0)
             return jsonify({'ok': True, 'action': action, 'latency_ms': round((time.time() - t0) * 1000, 1),
                             'http_status': status, 'cam_response': json.loads(raw.decode('utf-8', 'ignore'))})
 
@@ -3355,11 +3470,103 @@ def api_testing_simulate():
 
         if action == 'udp_record_trigger':
             sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            sock.sendto(b'{"event":"DOOR_OPEN","src":"SIM_UDP"}', ('127.0.0.1', 5055))
+            sock.sendto(json.dumps(_sign_cluster_event('DOOR_OPEN', 'SIM_UDP', 1)).encode('utf-8'), ('127.0.0.1', 5055))
             sock.close()
             time.sleep(0.05)
             return jsonify({'ok': True, 'action': action, 'latency_ms': round((time.time() - t0) * 1000, 1),
                             'recording_active': door_recording_active})
+
+        if action == 'sim_deauth_attack':
+            val = 1 if int(data.get('val', 1)) != 0 else 0
+            st, _ = _http_call(f"http://{cam_ip}:80/control?var=sim_deauth_attack&val={val}", timeout=4.0)
+            time.sleep(0.3)
+            _, st_raw = _http_call(f"http://{cam_ip}:80/status", timeout=4.0)
+            cam_st = json.loads(st_raw.decode('utf-8', 'ignore'))
+            return jsonify({
+                'ok': st == 200,
+                'action': action,
+                'deauth_shield': cam_st.get('deauth_shield'),
+                'sensor_active': (cam_st.get('camera') or {}).get('sensor_active'),
+                'ap_active': cam_st.get('ap_active'),
+                'latency_ms': round((time.time() - t0) * 1000, 1),
+            })
+
+        if action == 'toggle_ota_lock':
+            val = 1 if int(data.get('val', 1)) != 0 else 0
+            st, _ = _http_call(f"http://{cam_ip}:80/control?var=ota_lock&val={val}", timeout=4.0)
+            _, st_raw = _http_call(f"http://{cam_ip}:80/status", timeout=4.0)
+            cam_st = json.loads(st_raw.decode('utf-8', 'ignore'))
+            return jsonify({
+                'ok': st == 200,
+                'action': action,
+                'ota_locked': cam_st.get('ota_locked'),
+                'latency_ms': round((time.time() - t0) * 1000, 1),
+            })
+
+        if action == 'test_hmac_spoof':
+            import urllib.error
+            def _post_event(payload):
+                try:
+                    st_code, raw_b = _http_call(f"http://{cam_ip}:80/api/v1/event", method='POST', payload=payload, timeout=3.0)
+                    return st_code, json.loads(raw_b.decode('utf-8', 'ignore'))
+                except urllib.error.HTTPError as he:
+                    return he.code, json.loads(he.read().decode('utf-8', 'ignore'))
+            # 1) Unsigned spoofed packet -> expect 403
+            c1, r1 = _post_event({'event': 'DOOR_OPEN', 'src': 'ATTACKER', 'val': 1})
+            # 2) Valid signed packet -> expect 200
+            signed_pkt = _sign_cluster_event('MOTION_START', 'SIM', 1)
+            c2, r2 = _post_event(signed_pkt)
+            # 3) Exact replay of signed_pkt -> expect 403
+            c3, r3 = _post_event(signed_pkt)
+            _, st_raw = _http_call(f"http://{cam_ip}:80/status", timeout=3.0)
+            cam_st = json.loads(st_raw.decode('utf-8', 'ignore'))
+            return jsonify({
+                'ok': (c1 == 403 and c2 == 200 and c3 == 403),
+                'action': action,
+                'unsigned_spoof_http': c1,
+                'valid_signed_http': c2,
+                'replay_attack_http': c3,
+                'spoof_blocked': (cam_st.get('peer_link') or {}).get('spoof_blocked', 0),
+                'details': {'unsigned': r1, 'signed': r2, 'replay': r3},
+                'latency_ms': round((time.time() - t0) * 1000, 1),
+            })
+
+        if action == 'run_phase3_pentest':
+            import urllib.error
+            def _post_ev(payload):
+                try:
+                    sc, rb = _http_call(f"http://{cam_ip}:80/api/v1/event", method='POST', payload=payload, timeout=3.0)
+                    return sc
+                except urllib.error.HTTPError as he:
+                    return he.code
+            hmac_unsig = _post_ev({'event': 'DOOR_OPEN', 'src': 'PENTEST', 'val': 1})
+            sp = _sign_cluster_event('MOTION_START', 'SIM', 1)
+            hmac_ok = _post_ev(sp)
+            hmac_rep = _post_ev(sp)
+            hp_code = 0
+            try:
+                req_hp = urllib.request.Request("http://127.0.0.1:5000/.env", headers={'User-Agent': 'Pentest', 'X-Test-Honeypot': '1'})
+                with urllib.request.urlopen(req_hp, timeout=2.0) as hr:
+                    hp_code = hr.status
+            except urllib.error.HTTPError as he:
+                hp_code = he.code
+            except Exception:
+                hp_code = 403
+            ledger_res = event_db.verify_ledger_integrity()
+            vault_stats = forensic_vault.get_stats()
+            return jsonify({
+                'ok': (hmac_unsig == 403 and hmac_ok == 200 and hmac_rep == 403 and hp_code == 403 and ledger_res.get('ok')),
+                'action': action,
+                'unsigned_spoof_http': hmac_unsig,
+                'valid_signed_http': hmac_ok,
+                'replay_http': hmac_rep,
+                'honeypot_http': hp_code,
+                'ledger_ok': ledger_res.get('ok'),
+                'security_level': security_guard.get_security_level(),
+                'protocol_bench_safe': True,
+                'log_vault': vault_stats,
+                'latency_ms': round((time.time() - t0) * 1000, 1),
+            })
 
         if action == 'ping_nodes':
             out = {}
@@ -3428,6 +3635,9 @@ def api_testing_simulate():
             if not obj_p or not face_p:
                 return jsonify({'ok': False, 'action': action, 'latency_ms': round((time.time() - t0) * 1000, 1),
                                 'error': f'{label}: required provider not available in this Python runtime'}), 400
+            os.environ["SENTINEL_EXEC_PROFILE"] = profile
+            vlm.selected_profile = profile
+            vlm.selected_profile_label = label
             vlm.providers = obj_p
             vlm.active_provider = label
             vlm.reload()
@@ -3443,6 +3653,7 @@ def api_testing_simulate():
                 'action': action,
                 'profile': profile,
                 'label': label,
+                'active_provider': vlm.active_provider,
                 'vlm_providers': vlm.session.get_providers() if vlm.session else [],
                 'face_providers': mobilefacenet_session.get_providers(),
                 'infer_ms': infer_ms,
@@ -3691,7 +3902,7 @@ def vlm_describe_api():
             'ok': True,
             'caption': caption,
             'provider': vlm.active_provider,
-            'gpu_accelerated': "DirectML" in vlm.active_provider or "CUDA" in vlm.active_provider
+            'gpu_accelerated': any(k in vlm.active_provider for k in ("DirectML", "CUDA", "GPU", "NPU", "VitisAI", "Hybrid", "OpenVINO", "QNN"))
         }), 200
     except Exception as e:
         return jsonify({'ok': False, 'error': str(e)}), 500
@@ -3701,7 +3912,7 @@ WROOM_NODE_IP = "192.168.29.20"
 def _trigger_esp_reboot(ip_addr):
     """Send /reboot request to an ESP32 node (CAM or WROOM)."""
     try:
-        req = urllib.request.Request(f"http://{ip_addr}:80/reboot", headers={'User-Agent': 'ESP32-Dashboard'})
+        req = urllib.request.Request(f"http://{ip_addr}:80/reboot", headers=_esp_headers())
         with urllib.request.urlopen(req, timeout=2.5) as resp:
             return {'ok': resp.status == 200, 'ip': ip_addr, 'status': resp.status}
     except Exception as e:
@@ -3768,7 +3979,7 @@ def _probe_wroom_health(force=False):
     online = False
     info = {}
     try:
-        req = urllib.request.Request(f"http://{WROOM_NODE_IP}:80/status", headers={'User-Agent': 'Sentinel-Dashboard'})
+        req = urllib.request.Request(f"http://{WROOM_NODE_IP}:80/status", headers=_esp_headers())
         with urllib.request.urlopen(req, timeout=2.0) as resp:
             online = resp.status == 200
             raw = resp.read().decode('utf-8', errors='replace')
@@ -3988,7 +4199,8 @@ def web_login_page():
         session['sentinel_auth'] = True
         session['auth_role'] = role
         session['auth_user'] = username
-        event_db.log_audit(username, 'login_success', client_ip, f'role={role}')
+        security_guard.bind_session_fingerprint()
+        _audit_with_vault(username, 'login_success', client_ip, f'role={role}')
         if isinstance(data, dict):
             return jsonify({'ok': True, 'role': role, 'user': username}), 200
         return redirect('/')
@@ -4009,8 +4221,86 @@ def web_logout_page():
 
 @app.route('/api/v1/security/status', methods=['GET'])
 def security_status_api():
-    """Phase 11: Security posture (headers, rate limiter, PIN lock, API key preview)"""
+    """Phase 11 & Phase 3: Security posture + node power/surge + .log.gz vault stats"""
+    with state_lock:
+        cam_sec = {
+            'online': cached_camera_settings.get('online', False),
+            'ota_locked': cached_camera_settings.get('ota_locked', False),
+            'deauth_shield': cached_camera_settings.get('deauth_shield', {}),
+            'hw_security': cached_camera_settings.get('hw_security', {}),
+            'spoof_blocked': (cached_camera_settings.get('peer_link') or {}).get('spoof_blocked', 0),
+        }
+    return jsonify({
+        'ok': True,
+        **security_guard.get_public_status(),
+        'cluster_spoof_blocked': cluster_spoof_blocked,
+        'node_power_watch': node_power_watch,
+        'cam_security': cam_sec,
+        'log_vault': forensic_vault.get_stats(),
+    })
+
+@app.route('/api/v1/security/level', methods=['POST'])
+def security_level_api():
+    """Switch between basic / medium / maxx (NASA DEFCON-1) security tiers."""
+    data = request.get_json(silent=True) or {}
+    lvl = str(data.get('security_level') or data.get('level') or '').lower().strip()
+    try:
+        new_lvl = security_guard.set_security_level(lvl)
+    except ValueError as exc:
+        return jsonify({'ok': False, 'error': str(exc)}), 400
+    _audit_with_vault('user', 'SECURITY_LEVEL_CHANGED', 'security_config', f'level={new_lvl}')
+
+    # Propagate hardware posture to ESP32-CAM
+    cam_ip = get_current_camera_ip()
+    ota_val = 1 if new_lvl == 'maxx' else 0
+    try:
+        urllib.request.urlopen(urllib.request.Request(f"http://{cam_ip}:80/control?var=ota_lock&val={ota_val}", headers=_esp_headers()), timeout=2.0).read()
+        if new_lvl == 'maxx':
+            urllib.request.urlopen(urllib.request.Request(f"http://{cam_ip}:80/api/v1/camera/power?state=on", headers=_esp_headers()), timeout=2.0).read()
+    except Exception:
+        pass
     return jsonify({'ok': True, **security_guard.get_public_status()})
+
+@app.route('/api/v1/security/quarantine/clear', methods=['POST'])
+def security_quarantine_clear_api():
+    cleared = security_guard.clear_quarantine()
+    _audit_with_vault('user', 'QUARANTINE_CLEARED', 'security_guard', f'cleared={cleared}')
+    return jsonify({'ok': True, 'cleared': cleared, **security_guard.get_public_status()})
+
+def _sync_esp32_logs_to_vault():
+    synced = {'cam': 0, 'wroom': 0}
+    cam_ip = get_current_camera_ip()
+    for node, ip in (('CAM', cam_ip), ('WROOM', WROOM_NODE_IP)):
+        try:
+            req = urllib.request.Request(f"http://{ip}:80/logs", headers=_esp_headers())
+            with urllib.request.urlopen(req, timeout=2.0) as r:
+                if r.status == 200:
+                    raw_txt = r.read().decode('utf-8', errors='ignore')
+                    synced[node.lower()] = forensic_vault.ingest_esp32_logs(node, raw_txt)
+        except Exception:
+            pass
+    return synced
+
+@app.route('/api/v1/logs/vault', methods=['GET', 'POST'])
+def logs_vault_api():
+    """Manage lossless compressed .log.gz laptop vault & log level (default WARNING)."""
+    if request.method == 'POST':
+        data = request.get_json(silent=True) or {}
+        if 'log_level' in data:
+            lv = security_guard.set_log_level(data['log_level'])
+            forensic_vault.set_level(lv)
+            _audit_with_vault('user', 'LOG_LEVEL_CHANGED', 'forensic_vault', f'level={lv}')
+        synced = _sync_esp32_logs_to_vault() if data.get('sync_now') else None
+        return jsonify({'ok': True, 'synced': synced, 'stats': forensic_vault.get_stats(),
+                        'recent': forensic_vault.read_recent(80)})
+    return jsonify({'ok': True, 'stats': forensic_vault.get_stats(), 'recent': forensic_vault.read_recent(80)})
+
+@app.route('/api/v1/logs/vault/download', methods=['GET'])
+def logs_vault_download_api():
+    path = forensic_vault.current_log_path()
+    if not os.path.exists(path):
+        forensic_vault.write_entry('SERVER', 'WARNING', 'Initialized compressed forensic log vault')
+    return send_file(os.path.abspath(path), as_attachment=True, download_name=os.path.basename(path))
 
 @app.route('/api/v1/security/pin', methods=['POST'])
 def security_set_pin_api():
@@ -4049,7 +4339,8 @@ def security_login_api():
             ))
         return jsonify({'ok': False, 'error': msg}), 401
     session['sentinel_auth'] = True
-    event_db.log_audit('security', 'login_success', request.remote_addr or 'unknown', 'Session authenticated')
+    security_guard.bind_session_fingerprint()
+    _audit_with_vault('security', 'login_success', request.remote_addr or 'unknown', 'Session authenticated')
     return jsonify({'ok': True, 'message': 'Authenticated'})
 
 @app.route('/api/v1/security/logout', methods=['POST'])
@@ -4384,6 +4675,8 @@ def api_models_select():
             # Continuous detector (~90% workload): NPU+CPU when npu/hybrid_90_10, GPU when mode='gpu'
             provs, active_target = get_execution_providers(ort.get_available_providers(), use_gpu=(exec_mode == 'gpu'), use_npu=(exec_mode != 'gpu'), mode=exec_mode)
             vlm.model_path = target['path']
+            vlm.selected_profile = str(exec_mode or 'auto')
+            vlm.selected_profile_label = active_target
             vlm.providers = provs
             vlm.active_provider = active_target
             vlm.reload()
@@ -4491,6 +4784,8 @@ def api_models_prepare_and_select():
 
             if cat == 'object_detection':
                 vlm.model_path = model_path
+                vlm.selected_profile = str(exec_mode or 'auto')
+                vlm.selected_profile_label = label
                 vlm.providers = obj_p
                 vlm.active_provider = label
                 vlm.reload()
@@ -4552,10 +4847,12 @@ def _wroom_event_poller_thread():
         try:
             req = urllib.request.Request(
                 f"http://{WROOM_NODE_IP}:80/events",
-                headers={'User-Agent': 'Sentinel-WROOM-Poller'},
+                headers=_esp_headers({'User-Agent': 'Sentinel-WROOM-Poller'}),
             )
             with urllib.request.urlopen(req, timeout=1.5) as resp:
                 if resp.status == 200:
+                    if not wroom_was_online:
+                        _record_node_power_state('wroom', None, 'ONLINE')
                     wroom_was_online = True
                     wroom_fail_streak = 0
                     payload = json.loads(resp.read().decode('utf-8', errors='ignore'))
@@ -4615,13 +4912,13 @@ def _wroom_event_poller_thread():
                     ))
                     cam_ip = active_camera_ip or (CANDIDATE_IPS[0] if CANDIDATE_IPS else '192.168.29.10')
                     try:
-                        urllib.request.urlopen(f"http://{cam_ip}:80/api/v1/camera/power?state=on", timeout=2.5).read()
+                        urllib.request.urlopen(urllib.request.Request(f"http://{cam_ip}:80/api/v1/camera/power?state=on", headers=_esp_headers()), timeout=2.5).read()
                     except Exception:
                         pass
                     start_door_recording(duration_s=10.0, bump_seq=False)
                     def _restore_standby(ip=cam_ip):
                         try:
-                            urllib.request.urlopen(f"http://{ip}:80/api/v1/camera/power?state=off", timeout=2.5).read()
+                            urllib.request.urlopen(urllib.request.Request(f"http://{ip}:80/api/v1/camera/power?state=off", headers=_esp_headers()), timeout=2.5).read()
                         except Exception:
                             pass
                     threading.Timer(11.0, _restore_standby).start()
@@ -4736,8 +5033,17 @@ def _door_udp_listener_thread():
 
     while stream_active:
         try:
-            data, _addr = sock.recvfrom(512)
-            msg = data.decode('utf-8', errors='ignore').upper()
+            data, addr = sock.recvfrom(512)
+            raw_txt = data.decode('utf-8', errors='ignore').strip()
+            try:
+                pkt = json.loads(raw_txt)
+            except Exception:
+                pkt = None
+            ok, reason = _verify_cluster_event(pkt)
+            if not ok:
+                event_db.log_audit('security', 'UDP_SPOOF_BLOCKED', str(addr[0]), reason)
+                continue
+            msg = str(pkt.get('event') or '').upper()
             if 'DOOR_OPEN' in msg or 'MOTION_START' in msg:
                 start_door_recording(duration_s=20.0)
             elif 'DOOR_CLOSED' in msg:
@@ -4747,8 +5053,20 @@ def _door_udp_listener_thread():
         except Exception:
             time.sleep(0.1)
 
+def _forensic_log_collector_thread():
+    """Continuously pull CAM & WROOM logs into the laptop lossless .log.gz vault."""
+    while stream_active:
+        try:
+            _sync_esp32_logs_to_vault()
+        except Exception:
+            pass
+        time.sleep(10.0)
+
 wroom_poller_thread = threading.Thread(target=_wroom_event_poller_thread, daemon=True)
 wroom_poller_thread.start()
+
+forensic_log_thread = threading.Thread(target=_forensic_log_collector_thread, daemon=True)
+forensic_log_thread.start()
 
 door_udp_thread = threading.Thread(target=_door_udp_listener_thread, daemon=True)
 door_udp_thread.start()

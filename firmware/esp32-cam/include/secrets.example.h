@@ -45,3 +45,6 @@
 #define SECRET_ADMIN_PASSWORD "2026@ADmin"
 #define SECRET_VIEW_USER "user"
 #define SECRET_VIEW_PASSWORD "user@123"
+
+// Inter-Node Cluster HMAC-SHA256 Signing Secret (WROOM <-> CAM <-> Server)
+#define SECRET_CLUSTER_HMAC_KEY "CHANGE_ME_64_CHAR_HMAC_SECRET"

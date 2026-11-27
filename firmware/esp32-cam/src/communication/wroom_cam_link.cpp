@@ -8,6 +8,7 @@
 #include <WiFiUdp.h>
 #include <esp_now.h>
 #include <esp_wifi.h>
+#include <mbedtls/md.h>
 #include <FS.h>
 #include <SPIFFS.h>
 
@@ -19,6 +20,11 @@
 #if defined(SYSTEM_MODE_WROOM_CAM)
 static uint32_t s_sent_count = 0;
 static uint32_t s_fail_count = 0;
+static uint32_t s_spoof_blocked = 0;
+static uint32_t s_tx_seq = 1;
+static uint32_t s_last_espnow_seq = 0;
+static uint32_t s_last_rx_seq_wroom = 0;
+static uint32_t s_last_rx_seq_other = 0;
 static QueueHandle_t s_link_queue = nullptr;
 
 static bool s_espnow_ready = false;
@@ -40,7 +46,66 @@ struct __attribute__((packed)) EspNowEventPkt {
   int32_t value;
   uint32_t time_ms;
   char src[12];
+  uint32_t seq;
+  uint8_t hmac8[8];
 };
+
+static void computeClusterHmac8(const uint8_t* data, size_t len, uint8_t out8[8]) {
+  uint8_t full[32] = {0};
+  const char* key = SECRET_CLUSTER_HMAC_KEY;
+  mbedtls_md_context_t ctx;
+  mbedtls_md_init(&ctx);
+  if (mbedtls_md_setup(&ctx, mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), 1) == 0) {
+    mbedtls_md_hmac_starts(&ctx, (const unsigned char*)key, strlen(key));
+    mbedtls_md_hmac_update(&ctx, data, len);
+    mbedtls_md_hmac_finish(&ctx, full);
+  }
+  mbedtls_md_free(&ctx);
+  memcpy(out8, full, 8);
+}
+
+void computeClusterHmacHex(const char* msg, char out_hex[17]) {
+  uint8_t h8[8] = {0};
+  computeClusterHmac8((const uint8_t*)msg, strlen(msg), h8);
+  for (int i = 0; i < 8; i++) {
+    snprintf(out_hex + (i * 2), 3, "%02x", h8[i]);
+  }
+  out_hex[16] = '\0';
+}
+
+bool verifyClusterEventAuth(const char* event_name, const char* src, uint32_t seq, const char* sig_hex) {
+  if (!event_name || !src || !sig_hex || strlen(sig_hex) != 16 || seq == 0) {
+    s_spoof_blocked++;
+    return false;
+  }
+  char canonical[96];
+  snprintf(canonical, sizeof(canonical), "%s|%s|%u", event_name, src, (unsigned int)seq);
+  char expected[17];
+  computeClusterHmacHex(canonical, expected);
+
+  uint8_t diff = 0;
+  for (int i = 0; i < 16; i++) {
+    char c = sig_hex[i];
+    if (c >= 'A' && c <= 'F') c = (char)(c - 'A' + 'a');
+    diff |= (uint8_t)(c ^ expected[i]);
+  }
+  if (diff != 0) {
+    s_spoof_blocked++;
+    return false;
+  }
+  bool is_wroom = (strncmp(src, "WROOM", 5) == 0 || strncmp(src, "REED", 4) == 0 || strncmp(src, "PIR", 3) == 0);
+  uint32_t& last_seq = is_wroom ? s_last_rx_seq_wroom : s_last_rx_seq_other;
+  if (seq <= last_seq) {
+    s_spoof_blocked++;
+    return false;
+  }
+  last_seq = seq;
+  return true;
+}
+
+uint32_t getSpoofBlockedCount() {
+  return s_spoof_blocked;
+}
 
 struct __attribute__((packed)) EspNowImgStartPkt {
   uint8_t msg_type; // ESPNOW_IMG_START
@@ -70,6 +135,10 @@ static bool s_door_snap_pending = false;
 static uint32_t s_door_snap_due_ms = 0;
 static bool s_auto_standby_pending = false;
 static uint32_t s_auto_standby_due_ms = 0;
+static volatile bool s_wroom_available = false;
+static uint32_t s_last_wroom_seen_ms = 0;
+static uint32_t s_last_wroom_probe_ms = 0;
+static QueueHandle_t s_log_fwd_queue = nullptr;
 #else
 static bool s_wroom_spiffs_ready = false;
 static uint8_t* s_rx_img_buf = nullptr;
@@ -85,6 +154,18 @@ static void onEspNowRecv(const uint8_t* mac, const uint8_t* data, int len) {
 
   if (msg_type == ESPNOW_EVENT && len >= (int)sizeof(EspNowEventPkt)) {
     const EspNowEventPkt* pkt = (const EspNowEventPkt*)data;
+    uint8_t expected8[8];
+    computeClusterHmac8((const uint8_t*)pkt, offsetof(EspNowEventPkt, hmac8), expected8);
+    uint8_t diff = 0;
+    for (int i = 0; i < 8; i++) diff |= (uint8_t)(expected8[i] ^ pkt->hmac8[i]);
+    if (diff != 0 || pkt->seq == 0 || pkt->seq <= s_last_espnow_seq) {
+      s_spoof_blocked++;
+      return;
+    }
+    s_last_espnow_seq = pkt->seq;
+#if BOARD_HAS_CAMERA
+    notifyWroomPeerSeen();
+#endif
     if (pkt->event_type == 250) {
       s_peer_no_wifi_rx = true;
       return;
@@ -159,6 +240,8 @@ static bool sendEspNowEvent(uint8_t ev_type, const char* src, int32_t val) {
   pkt.value = val;
   pkt.time_ms = millis();
   snprintf(pkt.src, sizeof(pkt.src), "%s", src ? src : "NODE");
+  pkt.seq = ++s_tx_seq;
+  computeClusterHmac8((const uint8_t*)&pkt, offsetof(EspNowEventPkt, hmac8), pkt.hmac8);
   return (esp_now_send(BROADCAST_MAC, (const uint8_t*)&pkt, sizeof(pkt)) == ESP_OK);
 }
 
@@ -215,6 +298,82 @@ void cancelAutoStandby() {
   s_auto_standby_pending = false;
 }
 
+void notifyWroomPeerSeen() {
+  s_last_wroom_seen_ms = millis();
+  s_wroom_available = true;
+}
+
+bool isWroomPeerAvailable() {
+  return s_wroom_available;
+}
+
+static void camLogFwdTask(void* param) {
+  (void)param;
+  char line[192];
+  for (;;) {
+    if (xQueueReceive(s_log_fwd_queue, line, portMAX_DELAY) == pdTRUE) {
+      bool sent = false;
+      if (s_wroom_available && isWiFiConnected()) {
+        WiFiClient client;
+        HTTPClient http;
+        char url[96];
+        snprintf(url, sizeof(url), "http://%s:%d/api/v1/logs/append", CFG_PEER_WROOM_IP, CFG_HTTP_PORT);
+        http.setTimeout(500);
+        if (http.begin(client, url)) {
+          http.addHeader("Content-Type", "text/plain");
+          http.addHeader("X-Cluster-Key", SECRET_CLUSTER_HMAC_KEY);
+          int code = http.POST((uint8_t*)line, strlen(line));
+          http.end();
+          if (code == HTTP_CODE_OK) {
+            sent = true;
+          }
+        }
+      }
+      if (!sent) {
+        s_wroom_available = false;
+        appendRawLogLineToSpiffs(line);
+      }
+    }
+  }
+}
+
+void queueLogForWroomSpiffs(const char* line) {
+  if (!line) return;
+  if (!s_log_fwd_queue || !s_wroom_available) {
+    appendRawLogLineToSpiffs(line);
+    return;
+  }
+  char item[192];
+  snprintf(item, sizeof(item), "%s", line);
+  if (xQueueSend(s_log_fwd_queue, item, 0) != pdTRUE) {
+    appendRawLogLineToSpiffs(line);
+  }
+}
+
+bool fetchWroomSpiffsLogs(char* out, size_t max_len) {
+  if (!out || max_len == 0 || !s_wroom_available || !isWiFiConnected()) return false;
+  WiFiClient client;
+  HTTPClient http;
+  char url[96];
+  snprintf(url, sizeof(url), "http://%s:%d/logs", CFG_PEER_WROOM_IP, CFG_HTTP_PORT);
+  http.setTimeout(700);
+  if (!http.begin(client, url)) return false;
+  http.addHeader("X-Cluster-Key", SECRET_CLUSTER_HMAC_KEY);
+  int code = http.GET();
+  if (code != HTTP_CODE_OK) {
+    http.end();
+    return false;
+  }
+  String payload = http.getString();
+  http.end();
+  if (payload.length() == 0) return false;
+  size_t copy_len = payload.length();
+  if (copy_len >= max_len) copy_len = max_len - 1;
+  memcpy(out, payload.c_str(), copy_len);
+  out[copy_len] = '\0';
+  return true;
+}
+
 static void sendSuperCompressedImageToWroom(const uint8_t* jpg, size_t len) {
   if (!jpg || len == 0 || len > MAX_SUPER_JPG_BYTES) return;
 
@@ -226,6 +385,7 @@ static void sendSuperCompressedImageToWroom(const uint8_t* jpg, size_t len) {
     http.setTimeout(1500);
     if (http.begin(client, url)) {
       http.addHeader("Content-Type", "image/jpeg");
+      http.addHeader("X-Cluster-Key", SECRET_CLUSTER_HMAC_KEY);
       int code = http.POST((uint8_t*)jpg, len);
       http.end();
       if (code == HTTP_CODE_OK) {
@@ -315,6 +475,10 @@ void initWroomCamLink() {
           s_wroom_spiffs_ready ? "OK" : "ERR");
 #else
   logInfo("LINK", "CAM <- WROOM Inter-device Link ready (Wi-Fi + ESP-NOW fallback)");
+  s_log_fwd_queue = xQueueCreate(16, 192);
+  if (s_log_fwd_queue) {
+    xTaskCreatePinnedToCore(camLogFwdTask, "cam_log_fwd", 4096, nullptr, 1, nullptr, 0);
+  }
 #endif
 }
 
@@ -335,6 +499,33 @@ void updateWroomCamLink() {
   }
 
 #if BOARD_HAS_CAMERA
+  uint32_t link_now = millis();
+  if (link_now - s_last_wroom_probe_ms >= 5000) {
+    s_last_wroom_probe_ms = link_now;
+    if (isWiFiConnected()) {
+      if ((link_now - s_last_wroom_seen_ms) >= 4500 || !s_wroom_available) {
+        WiFiClient probe;
+        if (probe.connect(CFG_PEER_WROOM_IP, CFG_HTTP_PORT, 350)) {
+          probe.print("GET /ping HTTP/1.0\r\n\r\n");
+          probe.stop();
+          notifyWroomPeerSeen();
+        } else if (link_now > 10000 && (s_last_wroom_seen_ms == 0 || (link_now - s_last_wroom_seen_ms) > 12000)) {
+          s_wroom_available = false;
+        }
+      }
+    } else if (link_now > 12000 && (s_last_wroom_seen_ms == 0 || (link_now - s_last_wroom_seen_ms) > 15000)) {
+      s_wroom_available = false;
+    }
+  }
+
+  // Force camera awake whenever WROOM is unavailable
+  if (!s_wroom_available && link_now > 4000) {
+    s_auto_standby_pending = false;
+    if (!isCameraSensorActive()) {
+      requestCameraWakeAsync();
+    }
+  }
+
   if (s_espnow_door_open_rx) {
     s_espnow_door_open_rx = false;
     setCameraSensorActive(true);
@@ -382,13 +573,22 @@ bool sendEventToPeer(const Event& event) {
   esp_wifi_set_ps(WIFI_PS_NONE);
 #endif
 
-  char payload[160];
+  const char* ev_name = getEventTypeName(event.type);
+  uint32_t seq = ++s_tx_seq;
+  char canonical[96];
+  snprintf(canonical, sizeof(canonical), "%s|%s|%u", ev_name, event.source, (unsigned int)seq);
+  char sig_hex[17];
+  computeClusterHmacHex(canonical, sig_hex);
+
+  char payload[224];
   int plen = snprintf(payload, sizeof(payload),
-                      "{\"event\":\"%s\",\"src\":\"%s\",\"val\":%d,\"time_ms\":%u}",
-                      getEventTypeName(event.type),
+                      "{\"event\":\"%s\",\"src\":\"%s\",\"val\":%d,\"time_ms\":%u,\"seq\":%u,\"sig\":\"%s\"}",
+                      ev_name,
                       event.source,
                       (int)event.value,
-                      (unsigned int)event.timestamp_ms);
+                      (unsigned int)event.timestamp_ms,
+                      (unsigned int)seq,
+                      sig_hex);
 
   // Send 1-packet UDP fast-notify to LAN server (:5055) immediately
   WiFiUDP udp;
@@ -438,9 +638,21 @@ bool sendEventToPeer(const Event& event) {
 }
 
 void getLinkDiagnosticsJson(char* buf, size_t max_len) {
-  snprintf(buf, max_len, "\"peer_link\":{\"sent\":%u,\"failed\":%u,\"espnow\":%s}",
+#if BOARD_HAS_CAMERA
+  snprintf(buf, max_len,
+           "\"peer_link\":{\"sent\":%u,\"failed\":%u,\"espnow\":%s,\"wroom_online\":%s,\"log_target\":\"%s\",\"hmac_enforced\":true,\"spoof_blocked\":%u}",
            (unsigned int)s_sent_count, (unsigned int)s_fail_count,
-           s_espnow_ready ? "true" : "false");
+           s_espnow_ready ? "true" : "false",
+           s_wroom_available ? "true" : "false",
+           s_wroom_available ? "WROOM_SPIFFS" : "CAM_SPIFFS",
+           (unsigned int)s_spoof_blocked);
+#else
+  snprintf(buf, max_len,
+           "\"peer_link\":{\"sent\":%u,\"failed\":%u,\"espnow\":%s,\"wroom_online\":true,\"log_target\":\"WROOM_SPIFFS\",\"hmac_enforced\":true,\"spoof_blocked\":%u}",
+           (unsigned int)s_sent_count, (unsigned int)s_fail_count,
+           s_espnow_ready ? "true" : "false",
+           (unsigned int)s_spoof_blocked);
+#endif
 }
 
 #else
@@ -450,6 +662,13 @@ void updateWroomCamLink() {}
 bool sendEventToPeer(const Event&) { return false; }
 void scheduleDoorCapture1200ms() {}
 bool saveDoorImageToSpiffs(const uint8_t*, size_t) { return false; }
+bool isWroomPeerAvailable() { return false; }
+void notifyWroomPeerSeen() {}
+void queueLogForWroomSpiffs(const char* line) { appendRawLogLineToSpiffs(line); }
+bool fetchWroomSpiffsLogs(char*, size_t) { return false; }
+void computeClusterHmacHex(const char*, char out_hex[17]) { out_hex[0] = '\0'; }
+bool verifyClusterEventAuth(const char*, const char*, uint32_t, const char*) { return true; }
+uint32_t getSpoofBlockedCount() { return 0; }
 void getLinkDiagnosticsJson(char* buf, size_t max_len) {
   snprintf(buf, max_len, "\"peer_link\":{\"enabled\":false}");
 }

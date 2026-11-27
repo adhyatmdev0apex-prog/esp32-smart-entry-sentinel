@@ -75,8 +75,12 @@ class ObjectDetectionEngine:
         self.lock = threading.Lock()
         self.is_loaded = False
         self.session = None
+        self.cpu_session = None
+        self._frame_toggle = 0
         self.input_name = None
-        self.active_provider = "CPU (Fallback)"
+        self.active_provider = "CPU Mode"
+        self.selected_profile = os.environ.get("SENTINEL_EXEC_PROFILE", "").strip() or "auto"
+        self.selected_profile_label = None
         self.enabled = True
 
         self.latest_objects = []
@@ -115,14 +119,32 @@ class ObjectDetectionEngine:
             )
             self.input_name = self.session.get_inputs()[0].name
             actual = self.session.get_providers()
-            if "DmlExecutionProvider" in actual:
+            self.cpu_session = None
+            is_50_50 = (self.selected_profile == "cpu_gpu_50_50" or os.environ.get("SENTINEL_EXEC_PROFILE", "").strip() == "cpu_gpu_50_50")
+            if is_50_50 and actual != ["CPUExecutionProvider"]:
+                try:
+                    self.cpu_session = ort.InferenceSession(
+                        self.model_path, sess_options=sess_opts, providers=["CPUExecutionProvider"]
+                    )
+                    self.active_provider = self.selected_profile_label or f"Hybrid 50:50 ({actual[0]} + CPU)"
+                except Exception:
+                    self.cpu_session = None
+            elif self.selected_profile_label and (actual != ["CPUExecutionProvider"] or self.selected_profile == "only_cpu"):
+                self.active_provider = self.selected_profile_label
+            elif "VitisAIExecutionProvider" in actual:
+                self.active_provider = "AMD XDNA 2 NPU (VitisAI)"
+            elif "QNNExecutionProvider" in actual:
+                self.active_provider = "Qualcomm NPU (QNN)"
+            elif "OpenVINOExecutionProvider" in actual:
+                self.active_provider = "Intel NPU (OpenVINO)"
+            elif "DmlExecutionProvider" in actual:
                 self.active_provider = "DirectML (AMD Radeon 840M GPU)"
             elif "CUDAExecutionProvider" in actual:
                 self.active_provider = "CUDA GPU"
             else:
-                self.active_provider = "CPU (Fallback)"
+                self.active_provider = "CPU Mode"
             self.is_loaded = True
-            print(f"[*] ObjectDetector loaded {self.model_path} on {actual}")
+            print(f"[*] ObjectDetector loaded {self.model_path} on {actual} ({self.active_provider})")
         except Exception as e:
             print(f"[!] ObjectDetector failed to load: {e}")
             self.is_loaded = False
@@ -150,7 +172,9 @@ class ObjectDetectionEngine:
             "enabled": getattr(self, "enabled", True),
             "max_weight_size": "36.2 MB" if "yolo11s" in self.model_name else "12.1 MB",
             "active_provider": self.active_provider,
-            "gpu_accelerated": ("DirectML" in self.active_provider or "CUDA" in self.active_provider),
+            "selected_profile": getattr(self, "selected_profile", "auto"),
+            "actual_providers": self.session.get_providers() if self.session else [],
+            "gpu_accelerated": any(k in self.active_provider for k in ("DirectML", "CUDA", "GPU", "NPU", "VitisAI", "Hybrid", "OpenVINO", "QNN")),
             "is_loaded": self.is_loaded,
             "latest_caption": caption,
             "detected_objects": objs,
@@ -215,7 +239,12 @@ class ObjectDetectionEngine:
             self.last_inference_time = time.time()
             blob, scale, pad_x, pad_y, orig_w, orig_h = self._letterbox(img)
             try:
-                outputs = self.session.run(None, {self.input_name: blob})[0]
+                active_sess = self.session
+                if self.cpu_session is not None:
+                    self._frame_toggle ^= 1
+                    if self._frame_toggle == 1:
+                        active_sess = self.cpu_session
+                outputs = active_sess.run(None, {self.input_name: blob})[0]
             except Exception as infer_err:
                 if os.environ.get("SENTINEL_NPU_ONLY", "0").strip().lower() in ("1", "true", "yes"):
                     print(f"[NPU_ONLY] ERROR during NPU inference: {infer_err}")
