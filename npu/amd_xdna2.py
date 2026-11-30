@@ -5,11 +5,26 @@ import glob
 
 
 def detect_amd_ryzen_ai():
-    """Return AMD Ryzen AI SDK paths if installed on this machine."""
+    """Return AMD Ryzen AI SDK & Linux XDNA device paths if installed on this machine."""
     install_dir = os.environ.get("RYZEN_AI_INSTALLATION_PATH", "").strip()
     if not install_dir or not os.path.isdir(install_dir):
-        candidates = sorted(glob.glob(r"C:\Program Files\RyzenAI\*"), reverse=True)
-        install_dir = next((c for c in candidates if os.path.isdir(c) and os.path.isdir(os.path.join(c, "voe-4.0-win_amd64"))), "")
+        if os.name == "nt":
+            candidates = sorted(glob.glob(r"C:\Program Files\RyzenAI\*"), reverse=True)
+            install_dir = next(
+                (c for c in candidates if os.path.isdir(c) and os.path.isdir(os.path.join(c, "voe-4.0-win_amd64"))),
+                "",
+            )
+        else:
+            linux_globs = (
+                "/opt/ryzen-ai*",
+                "/opt/ryzen_ai*",
+                "/opt/xilinx/xrt*",
+                "/usr/local/ryzen-ai*",
+            )
+            candidates = []
+            for pat in linux_globs:
+                candidates.extend(sorted(glob.glob(pat), reverse=True))
+            install_dir = next((c for c in candidates if os.path.isdir(c)), "")
 
     vaip_cfg = os.environ.get("VAIP_CONFIG") or os.environ.get("RYZEN_AI_VAIP_CONFIG") or ""
     if not vaip_cfg and install_dir:
@@ -28,10 +43,18 @@ def detect_amd_ryzen_ai():
         if hits:
             xclbin = hits[0]
 
+    xdna_device_node = None
+    if os.name != "nt":
+        if os.path.exists("/dev/accel/accel0"):
+            xdna_device_node = "/dev/accel/accel0"
+        elif os.path.isdir("/sys/module/amdxdna"):
+            xdna_device_node = "/sys/module/amdxdna"
+
     return {
-        "sdk_installed": bool(install_dir and os.path.isdir(install_dir)),
+        "sdk_installed": bool((install_dir and os.path.isdir(install_dir)) or xdna_device_node),
         "install_dir": install_dir or None,
         "vaip_config": vaip_cfg or None,
         "xclbin": xclbin or None,
+        "xdna_device_node": xdna_device_node,
         "target_arch": "AMD XDNA / XDNA 2 NPU (VitisAI EP)",
     }

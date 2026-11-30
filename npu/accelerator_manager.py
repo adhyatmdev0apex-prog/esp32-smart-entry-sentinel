@@ -80,8 +80,15 @@ def get_providers_for_profile(available_providers, profile):
     if amd_info.get("install_dir") and not os.environ.get("RYZEN_AI_INSTALLATION_PATH"):
         os.environ["RYZEN_AI_INSTALLATION_PATH"] = amd_info["install_dir"]
 
-    has_npu = "VitisAIExecutionProvider" in avail
-    has_gpu = "DmlExecutionProvider" in avail or "CUDAExecutionProvider" in avail
+    has_vitis = "VitisAIExecutionProvider" in avail
+    has_qnn = "QNNExecutionProvider" in avail
+    has_openvino = "OpenVINOExecutionProvider" in avail
+    npu_ep = (
+        "VitisAIExecutionProvider"
+        if has_vitis
+        else ("QNNExecutionProvider" if has_qnn else (("OpenVINOExecutionProvider", {"device_type": "NPU"}) if has_openvino else None))
+    )
+    has_npu = npu_ep is not None
     gpu_ep = "CUDAExecutionProvider" if "CUDAExecutionProvider" in avail else ("DmlExecutionProvider" if "DmlExecutionProvider" in avail else None)
 
     if profile == "only_cpu":
@@ -93,22 +100,23 @@ def get_providers_for_profile(available_providers, profile):
     if profile == "only_npu":
         if not has_npu:
             return [], [], "NPU Unavailable"
-        return ["VitisAIExecutionProvider"], ["VitisAIExecutionProvider"], "Only NPU (Strict VitisAI)"
+        npu_name = npu_ep[0] if isinstance(npu_ep, tuple) else npu_ep
+        return [npu_ep], [npu_ep], f"Only NPU (Strict {npu_name.replace('ExecutionProvider', '')})"
     if profile == "npu_cpu":
-        p = (["VitisAIExecutionProvider"] if has_npu else []) + ["CPUExecutionProvider"]
+        p = ([npu_ep] if has_npu else []) + ["CPUExecutionProvider"]
         return p, list(p), "NPU + CPU"
     if profile == "npu_gpu":
-        p = (["VitisAIExecutionProvider"] if has_npu else []) + ([gpu_ep] if gpu_ep else [])
+        p = ([npu_ep] if has_npu else []) + ([gpu_ep] if gpu_ep else [])
         return p or ["CPUExecutionProvider"], p or ["CPUExecutionProvider"], "NPU + GPU"
     if profile == "hybrid_90_10":
-        obj_p = (["VitisAIExecutionProvider"] if has_npu else []) + ["CPUExecutionProvider"]
+        obj_p = ([npu_ep] if has_npu else []) + ["CPUExecutionProvider"]
         face_p = ([gpu_ep] if gpu_ep else []) + ["CPUExecutionProvider"]
         return obj_p, face_p, "Hybrid 90:10 (NPU Obj + GPU Face)"
     if profile == "cpu_gpu_50_50":
         obj_p = ([gpu_ep] if gpu_ep else []) + ["CPUExecutionProvider"]
         return obj_p, ["CPUExecutionProvider"], "Hybrid 50:50 (CPU + GPU)"
     # 'all'
-    p = (["VitisAIExecutionProvider"] if has_npu else []) + ([gpu_ep] if gpu_ep else []) + ["CPUExecutionProvider"]
+    p = ([npu_ep] if has_npu else []) + ([gpu_ep] if gpu_ep else []) + ["CPUExecutionProvider"]
     return p, list(p), "All (NPU + GPU + CPU)"
 
 
