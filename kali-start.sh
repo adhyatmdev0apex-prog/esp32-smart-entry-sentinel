@@ -123,6 +123,9 @@ export MKL_NUM_THREADS=2
 export NUMEXPR_NUM_THREADS=2
 export ORT_INTRA_OP_NUM_THREADS=2
 export PYTHONOPTIMIZE=1
+export SENTINEL_OS_BACKEND="kali"
+export SENTINEL_NPU_API="linux_xdna"
+export SENTINEL_HTTP_THREADS="${SENTINEL_HTTP_THREADS:-6}"
 export SENTINEL_EXEC_PROFILE="$EXEC_PROFILE"
 export SENTINEL_NPU_ONLY=0
 export PYTHONPATH="$SCRIPT_DIR/.npu_pkgs:$SCRIPT_DIR${PYTHONPATH:+:$PYTHONPATH}"
@@ -152,13 +155,13 @@ if command -v systemd-inhibit >/dev/null 2>&1; then
   INHIBIT_PREFIX=(systemd-inhibit --what=sleep:idle:handle-lid-switch --who="Sentinel Server" --why="24/7 Smart Door Security")
 fi
 
-echo "[*] Starting Sentinel Normal Server (profile=$SENTINEL_EXEC_PROFILE, python=$PY_BIN)..."
+echo "[*] Starting Sentinel Normal Server (os_backend=kali, profile=$SENTINEL_EXEC_PROFILE, python=$PY_BIN)..."
 if [ "$DAEMON" -eq 1 ]; then
-  nohup "${INHIBIT_PREFIX[@]}" "$PY_BIN" "$SCRIPT_DIR/server.py" "${EXTRA_ARGS[@]}" >"$LOG_FILE" 2>&1 &
+  nohup "${INHIBIT_PREFIX[@]}" "$PY_BIN" "$SCRIPT_DIR/server.py" --os-backend kali "${EXTRA_ARGS[@]}" >"$LOG_FILE" 2>&1 &
   echo $! > "$PID_FILE"
   echo "[+] Started in background (PID $(cat "$PID_FILE")) -> $LOG_FILE"
   sleep 1
   show_status || true
 else
-  exec "${INHIBIT_PREFIX[@]}" "$PY_BIN" "$SCRIPT_DIR/server.py" "${EXTRA_ARGS[@]}"
+  exec "${INHIBIT_PREFIX[@]}" "$PY_BIN" "$SCRIPT_DIR/server.py" --os-backend kali "${EXTRA_ARGS[@]}"
 fi

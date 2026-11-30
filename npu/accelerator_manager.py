@@ -7,7 +7,52 @@ Priority:
 """
 
 import os
-from .amd_xdna2 import detect_amd_ryzen_ai
+from .amd_xdna2 import detect_amd_ryzen_ai, get_os_backend
+
+
+def _select_os_npu_ep(avail, backend):
+    if backend == "kali":
+        if "VitisAIExecutionProvider" in avail:
+            amd_info = detect_amd_ryzen_ai()
+            if amd_info.get("install_dir") and not os.environ.get("RYZEN_AI_INSTALLATION_PATH"):
+                os.environ["RYZEN_AI_INSTALLATION_PATH"] = amd_info["install_dir"]
+            return "VitisAIExecutionProvider", "AMD XDNA NPU (Kali DRM Accel)"
+        if "OpenVINOExecutionProvider" in avail:
+            return ("OpenVINOExecutionProvider", {"device_type": "NPU"}), "OpenVINO NPU (Kali Linux)"
+        if "QNNExecutionProvider" in avail:
+            return "QNNExecutionProvider", "Qualcomm NPU (QNN)"
+        return None, None
+    # Windows API order
+    if "VitisAIExecutionProvider" in avail:
+        amd_info = detect_amd_ryzen_ai()
+        if amd_info.get("install_dir") and not os.environ.get("RYZEN_AI_INSTALLATION_PATH"):
+            os.environ["RYZEN_AI_INSTALLATION_PATH"] = amd_info["install_dir"]
+        return "VitisAIExecutionProvider", "AMD XDNA/XDNA2 NPU (VitisAI)"
+    if "QNNExecutionProvider" in avail:
+        return "QNNExecutionProvider", "Qualcomm NPU (QNN)"
+    if "OpenVINOExecutionProvider" in avail:
+        return ("OpenVINOExecutionProvider", {"device_type": "NPU"}), "Intel NPU (OpenVINO)"
+    return None, None
+
+
+def _select_os_gpu_ep(avail, backend):
+    if backend == "kali":
+        # Dedicated Linux GPU APIs (never Windows DirectML)
+        if "ROCMExecutionProvider" in avail:
+            return "ROCMExecutionProvider", "AMD ROCm GPU (Kali Linux)"
+        if "MIGraphXExecutionProvider" in avail:
+            return "MIGraphXExecutionProvider", "AMD MIGraphX GPU (Kali Linux)"
+        if "CUDAExecutionProvider" in avail:
+            return "CUDAExecutionProvider", "NVIDIA CUDA GPU (Kali Linux)"
+        if "OpenVINOExecutionProvider" in avail:
+            return ("OpenVINOExecutionProvider", {"device_type": "GPU"}), "OpenVINO GPU (Kali Linux)"
+        return None, None
+    # Windows GPU APIs
+    if "CUDAExecutionProvider" in avail:
+        return "CUDAExecutionProvider", "NVIDIA GPU (CUDA)"
+    if "DmlExecutionProvider" in avail:
+        return "DmlExecutionProvider", "GPU (DirectML)"
+    return None, None
 
 
 def get_execution_providers(available_providers, use_gpu=True, use_npu=True, npu_only=None, mode=None):
@@ -35,39 +80,29 @@ def get_execution_providers(available_providers, use_gpu=True, use_npu=True, npu
         use_npu = True
         use_gpu = False
     avail = list(available_providers or [])
+    backend = get_os_backend()
     providers = []
     active_target = "CPU"
 
     if use_npu or npu_only:
-        if "VitisAIExecutionProvider" in avail:
-            amd_info = detect_amd_ryzen_ai()
-            if amd_info.get("install_dir") and not os.environ.get("RYZEN_AI_INSTALLATION_PATH"):
-                os.environ["RYZEN_AI_INSTALLATION_PATH"] = amd_info["install_dir"]
-            providers.append("VitisAIExecutionProvider")
-            active_target = "AMD XDNA/XDNA2 NPU (VitisAI)"
-        elif "QNNExecutionProvider" in avail:
-            providers.append("QNNExecutionProvider")
-            active_target = "Qualcomm NPU (QNN)"
-        elif "OpenVINOExecutionProvider" in avail:
-            providers.append(("OpenVINOExecutionProvider", {"device_type": "NPU"}))
-            active_target = "Intel NPU (OpenVINO)"
+        npu_ep, npu_label = _select_os_npu_ep(avail, backend)
+        if npu_ep is not None:
+            providers.append(npu_ep)
+            active_target = npu_label
 
     if npu_only:
         if not providers:
             print("[NPU_ONLY] ERROR: No NPU ExecutionProvider available! Available:", avail)
             return [], "NPU_UNAVAILABLE"
-        print(f"[NPU_ONLY] Strict NPU-only providers active: {providers} ({active_target})")
+        print(f"[NPU_ONLY] Strict NPU-only providers active ({backend}): {providers} ({active_target})")
         return providers, active_target
 
     if use_gpu and not (use_npu and "VitisAIExecutionProvider" in avail):
-        if "CUDAExecutionProvider" in avail:
-            providers.append("CUDAExecutionProvider")
+        gpu_ep, gpu_label = _select_os_gpu_ep(avail, backend)
+        if gpu_ep is not None:
+            providers.append(gpu_ep)
             if active_target == "CPU":
-                active_target = "NVIDIA GPU (CUDA)"
-        elif "DmlExecutionProvider" in avail:
-            providers.append("DmlExecutionProvider")
-            if active_target == "CPU":
-                active_target = "GPU (DirectML)"
+                active_target = gpu_label
 
     providers.append("CPUExecutionProvider")
     return providers, active_target
@@ -76,27 +111,18 @@ def get_execution_providers(available_providers, use_gpu=True, use_npu=True, npu
 def get_providers_for_profile(available_providers, profile):
     """Return (obj_providers, face_providers, label) for explicit testing/runtime profiles."""
     avail = list(available_providers or [])
-    amd_info = detect_amd_ryzen_ai()
-    if amd_info.get("install_dir") and not os.environ.get("RYZEN_AI_INSTALLATION_PATH"):
-        os.environ["RYZEN_AI_INSTALLATION_PATH"] = amd_info["install_dir"]
-
-    has_vitis = "VitisAIExecutionProvider" in avail
-    has_qnn = "QNNExecutionProvider" in avail
-    has_openvino = "OpenVINOExecutionProvider" in avail
-    npu_ep = (
-        "VitisAIExecutionProvider"
-        if has_vitis
-        else ("QNNExecutionProvider" if has_qnn else (("OpenVINOExecutionProvider", {"device_type": "NPU"}) if has_openvino else None))
-    )
+    backend = get_os_backend()
+    npu_ep, _ = _select_os_npu_ep(avail, backend)
     has_npu = npu_ep is not None
-    gpu_ep = "CUDAExecutionProvider" if "CUDAExecutionProvider" in avail else ("DmlExecutionProvider" if "DmlExecutionProvider" in avail else None)
+    gpu_ep, _ = _select_os_gpu_ep(avail, backend)
 
     if profile == "only_cpu":
         return ["CPUExecutionProvider"], ["CPUExecutionProvider"], "Only CPU"
     if profile == "only_gpu":
         if not gpu_ep:
             return [], [], "GPU Unavailable"
-        return [gpu_ep], [gpu_ep], f"Only GPU ({gpu_ep})"
+        gpu_name = gpu_ep[0] if isinstance(gpu_ep, tuple) else gpu_ep
+        return [gpu_ep], [gpu_ep], f"Only GPU ({gpu_name})"
     if profile == "only_npu":
         if not has_npu:
             return [], [], "NPU Unavailable"
@@ -122,8 +148,10 @@ def get_providers_for_profile(available_providers, profile):
 
 def get_accelerator_summary(available_providers):
     """Return human-readable accelerator status for diagnostics & UI."""
+    backend = get_os_backend()
     providers, active_target = get_execution_providers(available_providers)
     return {
+        "os_backend": backend,
         "active_target": active_target,
         "available_providers": list(available_providers or []),
         "configured_providers": [p[0] if isinstance(p, tuple) else p for p in providers],

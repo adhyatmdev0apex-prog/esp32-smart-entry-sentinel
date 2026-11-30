@@ -132,15 +132,19 @@ class ObjectDetectionEngine:
             elif self.selected_profile_label and (actual != ["CPUExecutionProvider"] or self.selected_profile == "only_cpu"):
                 self.active_provider = self.selected_profile_label
             elif "VitisAIExecutionProvider" in actual:
-                self.active_provider = "AMD XDNA 2 NPU (VitisAI)"
+                self.active_provider = "AMD XDNA NPU (Kali DRM Accel)" if os.environ.get("SENTINEL_OS_BACKEND") == "kali" else "AMD XDNA 2 NPU (VitisAI)"
             elif "QNNExecutionProvider" in actual:
                 self.active_provider = "Qualcomm NPU (QNN)"
             elif "OpenVINOExecutionProvider" in actual:
-                self.active_provider = "Intel NPU (OpenVINO)"
+                self.active_provider = "OpenVINO NPU (Kali Linux)" if os.environ.get("SENTINEL_OS_BACKEND") == "kali" else "Intel NPU (OpenVINO)"
+            elif "ROCMExecutionProvider" in actual:
+                self.active_provider = "AMD ROCm GPU (Kali Linux)"
+            elif "MIGraphXExecutionProvider" in actual:
+                self.active_provider = "AMD MIGraphX GPU (Kali Linux)"
             elif "DmlExecutionProvider" in actual:
                 self.active_provider = "DirectML (AMD Radeon 840M GPU)"
             elif "CUDAExecutionProvider" in actual:
-                self.active_provider = "CUDA GPU"
+                self.active_provider = "NVIDIA CUDA GPU (Kali Linux)" if os.environ.get("SENTINEL_OS_BACKEND") == "kali" else "CUDA GPU"
             else:
                 self.active_provider = "CPU Mode"
             self.is_loaded = True

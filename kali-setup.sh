@@ -51,7 +51,7 @@ sudo apt-get update -qq
 sudo apt-get install -y --no-install-recommends \
   python3 python3-venv python3-pip \
   libgl1 libglib2.0-0 ffmpeg avahi-daemon \
-  cpufrequtils || true
+  network-manager iproute2 iw cpufrequtils || true
 
 echo "[2/4] Creating isolated Python venv ($VENV_DIR)..."
 if [ ! -d "$VENV_DIR" ]; then
@@ -70,6 +70,11 @@ if [ "$WITH_NPU" -eq 1 ]; then
   if [ -e /dev/accel/accel0 ]; then
     echo "[+] Detected AMD XDNA NPU device node: /dev/accel/accel0"
     sudo usermod -aG render,video "${USER:-$(whoami)}" 2>/dev/null || true
+    sudo tee /etc/udev/rules.d/99-amdxdna.rules >/dev/null <<'EOF'
+SUBSYSTEM=="accel", KERNEL=="accel*", MODE="0666"
+EOF
+    sudo udevadm control --reload-rules 2>/dev/null || true
+    sudo udevadm trigger --subsystem-match=accel 2>/dev/null || true
   else
     echo "[i] /dev/accel/accel0 not present yet (install amdxdna driver/XRT if using Ryzen AI NPU on Linux)."
   fi

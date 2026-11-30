@@ -14,6 +14,38 @@ Architecture:
 
 from flask import Flask, request, send_file, render_template, jsonify, Response, redirect, session
 import os
+import sys
+
+def _init_os_backend():
+    for i, arg in enumerate(list(sys.argv[1:]), start=1):
+        if arg == '--os-backend' and i + 1 < len(sys.argv):
+            val = sys.argv[i + 1].strip().lower()
+            if val in ('kali', 'linux', 'windows'):
+                os.environ['SENTINEL_OS_BACKEND'] = 'kali' if val in ('kali', 'linux') else 'windows'
+            del sys.argv[i:i + 2]
+            break
+        elif arg.startswith('--os-backend='):
+            val = arg.split('=', 1)[1].strip().lower()
+            if val in ('kali', 'linux', 'windows'):
+                os.environ['SENTINEL_OS_BACKEND'] = 'kali' if val in ('kali', 'linux') else 'windows'
+            del sys.argv[i]
+            break
+    val = os.environ.get('SENTINEL_OS_BACKEND', '').strip().lower()
+    if val in ('kali', 'linux'):
+        os.environ['SENTINEL_OS_BACKEND'] = 'kali'
+    elif val in ('windows', 'win', 'win32', 'nt'):
+        os.environ['SENTINEL_OS_BACKEND'] = 'windows'
+    else:
+        os.environ['SENTINEL_OS_BACKEND'] = 'windows' if os.name == 'nt' else 'kali'
+
+_init_os_backend()
+
+def get_os_backend():
+    return os.environ.get('SENTINEL_OS_BACKEND', 'windows' if os.name == 'nt' else 'kali')
+
+def is_kali_backend():
+    return get_os_backend() == 'kali'
+
 from datetime import datetime, timedelta
 from collections import defaultdict, deque
 import glob
@@ -229,18 +261,30 @@ def create_sensor_error_frame():
 SENSOR_ERROR_FRAME = create_sensor_error_frame()
 
 def find_esp32_ip_from_arp():
-    """Dynamically find ESP32 IP from ARP table using known MAC addresses"""
-    try:
-        out = subprocess.check_output(['arp', '-a'], text=True, timeout=1.0)
+    """Dynamically find ESP32 IP from OS ARP/neighbor table using known MAC addresses."""
+    def _match_mac_lines(lines):
         for mac in ESP32_MACS:
             t1 = mac.lower().replace(':', '-')
             t2 = mac.lower().replace('-', ':')
-            for line in out.splitlines():
+            for line in lines:
                 clean = line.strip().lower()
                 if t1 in clean or t2 in clean:
                     m = re.search(r'(\d+\.\d+\.\d+\.\d+)', line)
                     if m:
                         return m.group(1)
+        return None
+
+    try:
+        if is_kali_backend():
+            if os.path.exists('/proc/net/arp'):
+                with open('/proc/net/arp', 'r', encoding='utf-8', errors='ignore') as f:
+                    ip = _match_mac_lines(f.read().splitlines())
+                    if ip:
+                        return ip
+            out = subprocess.check_output(['ip', 'neigh', 'show'], text=True, timeout=1.0)
+            return _match_mac_lines(out.splitlines())
+        out = subprocess.check_output(['arp', '-a'], text=True, timeout=1.0)
+        return _match_mac_lines(out.splitlines())
     except Exception:
         pass
     return None
@@ -3748,6 +3792,13 @@ def api_testing_simulate():
             pwd = creds['WIFI_AP_PASSWORD']
             if not pwd:
                 return jsonify({'ok': False, 'action': action, 'error': 'WIFI_AP_PASSWORD not set in wifi_secrets.h'}), 400
+            if is_kali_backend():
+                subprocess.run(['nmcli', 'dev', 'wifi', 'rescan'], capture_output=True, text=True, timeout=5)
+                res = subprocess.run(['nmcli', 'dev', 'wifi', 'connect', ssid, 'password', pwd], capture_output=True, text=True, timeout=12)
+                active_camera_ip = '192.168.4.1'
+                return jsonify({'ok': res.returncode == 0, 'action': action, 'os_api': 'kali_nmcli', 'ap_ip': '192.168.4.1', 'ssid': ssid,
+                                'stdout': res.stdout.strip(), 'stderr': res.stderr.strip(),
+                                'latency_ms': round((time.time() - t0) * 1000, 1)})
             xml = (
                 '<?xml version="1.0"?>'
                 '<WLANProfile xmlns="http://www.microsoft.com/networking/WLAN/profile/v1">'
@@ -3766,7 +3817,7 @@ def api_testing_simulate():
                 subprocess.run(['netsh', 'wlan', 'disconnect'], capture_output=True, text=True, timeout=5)
                 res = subprocess.run(['netsh', 'wlan', 'connect', f'name={ssid}', f'ssid={ssid}'], capture_output=True, text=True, timeout=8)
                 active_camera_ip = '192.168.4.1'
-                return jsonify({'ok': res.returncode == 0, 'action': action, 'ap_ip': '192.168.4.1', 'ssid': ssid,
+                return jsonify({'ok': res.returncode == 0, 'action': action, 'os_api': 'windows_netsh', 'ap_ip': '192.168.4.1', 'ssid': ssid,
                                 'stdout': res.stdout.strip(), 'stderr': res.stderr.strip(),
                                 'latency_ms': round((time.time() - t0) * 1000, 1)})
             finally:
@@ -3782,6 +3833,15 @@ def api_testing_simulate():
             pwd = creds['WIFI_PASSWORD']
             if not ssid:
                 return jsonify({'ok': False, 'action': action, 'error': 'WIFI_SSID not found in wifi_secrets.h'}), 400
+            if is_kali_backend():
+                cmd = ['nmcli', 'dev', 'wifi', 'connect', ssid] + (['password', pwd] if pwd else [])
+                res = subprocess.run(cmd, capture_output=True, text=True, timeout=12)
+                active_camera_ip = CANDIDATE_IPS[0] if CANDIDATE_IPS else '192.168.29.10'
+                err_msg = (res.stderr or res.stdout or '').strip()
+                return jsonify({'ok': res.returncode == 0, 'action': action, 'os_api': 'kali_nmcli', 'ssid': ssid, 'camera_ip': active_camera_ip,
+                                'stdout': res.stdout.strip(), 'stderr': res.stderr.strip(),
+                                'error': None if res.returncode == 0 else (err_msg or f'nmcli exited with {res.returncode}'),
+                                'latency_ms': round((time.time() - t0) * 1000, 1)})
             res = subprocess.run(['netsh', 'wlan', 'connect', f'name={ssid}', f'ssid={ssid}'], capture_output=True, text=True, timeout=8)
             if res.returncode != 0 and pwd:
                 xml = (
@@ -3807,7 +3867,7 @@ def api_testing_simulate():
                         pass
             active_camera_ip = CANDIDATE_IPS[0] if CANDIDATE_IPS else '192.168.29.10'
             err_msg = (res.stderr or res.stdout or '').strip()
-            return jsonify({'ok': res.returncode == 0, 'action': action, 'ssid': ssid, 'camera_ip': active_camera_ip,
+            return jsonify({'ok': res.returncode == 0, 'action': action, 'os_api': 'windows_netsh', 'ssid': ssid, 'camera_ip': active_camera_ip,
                             'stdout': res.stdout.strip(), 'stderr': res.stderr.strip(),
                             'error': None if res.returncode == 0 else (err_msg or f'netsh exited with {res.returncode}'),
                             'latency_ms': round((time.time() - t0) * 1000, 1)})
@@ -4391,6 +4451,36 @@ def _hw_telemetry_sampler_thread():
 
     threading.Thread(target=_cpu_loop, daemon=True).start()
 
+    if is_kali_backend():
+        def _read_sysfs_pct(patterns):
+            for pat in patterns:
+                for path in glob.glob(pat):
+                    try:
+                        with open(path, 'r', encoding='utf-8', errors='ignore') as f:
+                            return round(min(100.0, max(0.0, float(f.read().strip()))), 1)
+                    except Exception:
+                        pass
+            return None
+
+        while stream_active:
+            gpu_p = _read_sysfs_pct([
+                '/sys/class/drm/card*/device/gpu_busy_percent',
+                '/sys/class/drm/renderD*/device/gpu_busy_percent',
+            ])
+            npu_p = _read_sysfs_pct([
+                '/sys/class/accel/accel*/device/npu_busy_percent',
+                '/sys/class/accel/accel*/device/busy_percent',
+                '/sys/bus/pci/drivers/amdxdna/*/busy_percent',
+            ])
+            if npu_p is None and any(k in (vlm.active_provider or '') for k in ('NPU', 'VitisAI', 'OpenVINO')):
+                npu_p = round(min(100.0, float(getattr(vlm, 'gpu_duty_pct', 0.0) or 0.0)), 1)
+            if gpu_p is None and any(k in (vlm.active_provider or '') for k in ('GPU', 'ROCm', 'CUDA', 'MIGraphX')):
+                gpu_p = round(min(100.0, float(getattr(vlm, 'gpu_duty_pct', 0.0) or 0.0)), 1)
+            hw_telemetry['gpu_pct'] = gpu_p if gpu_p is not None else 0.0
+            hw_telemetry['npu_pct'] = npu_p if npu_p is not None else 0.0
+            time.sleep(1.0)
+        return
+
     creationflags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
     while stream_active:
         try:
@@ -4467,6 +4557,8 @@ def system_healthz_api():
     }
     return jsonify({
         'ok': True,
+        'os_backend': get_os_backend(),
+        'os_api_stack': 'kali_linux_drm_sysfs_nmcli' if is_kali_backend() else 'windows_dml_typeperf_netsh',
         'uptime_s': round(time.time() - SERVER_START_EPOCH, 1),
         'threads': threads,
         'disk_free_gb': round(disk.free / (1024 ** 3), 2),
@@ -4759,7 +4851,7 @@ def api_models_prepare_and_select():
                 if cat != 'object_detection' or not mid.startswith('yolo'):
                     raise RuntimeError(f"Auto-download not supported for {target['name']}. Place file at {model_path}.")
                 _set_model_job('downloading', 20, f"Downloading {mid}.pt weights...")
-                py_exe = r"C:\Python314\python.exe" if os.path.exists(r"C:\Python314\python.exe") else sys.executable
+                py_exe = sys.executable if is_kali_backend() else (r"C:\Python314\python.exe" if os.path.exists(r"C:\Python314\python.exe") else sys.executable)
                 pt_name = f"{mid}.pt"
                 export_code = (
                     f"from ultralytics import YOLO; import os, shutil; "
@@ -5092,9 +5184,11 @@ if __name__ == '__main__':
 
     try:
         from waitress import serve
-        print(f"WSGI Server:   Waitress production server (threads=16)")
+        http_threads = int(os.environ.get('SENTINEL_HTTP_THREADS', '6' if is_kali_backend() else '16'))
+        print(f"OS Backend:    {get_os_backend()} ({'kali_linux_drm_sysfs_nmcli' if is_kali_backend() else 'windows_dml_typeperf_netsh'})")
+        print(f"WSGI Server:   Waitress production server (threads={http_threads})")
         print("=" * 65)
-        serve(app, host='0.0.0.0', port=PORT, threads=16, channel_timeout=120)
+        serve(app, host='0.0.0.0', port=PORT, threads=http_threads, channel_timeout=120)
     except ImportError:
         app.run(host='0.0.0.0', port=PORT, debug=False, threaded=True)
     finally:

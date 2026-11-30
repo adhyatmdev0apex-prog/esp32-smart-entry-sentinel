@@ -142,6 +142,9 @@ export MKL_NUM_THREADS=2
 export NUMEXPR_NUM_THREADS=2
 export ORT_INTRA_OP_NUM_THREADS=2
 export PYTHONOPTIMIZE=1
+export SENTINEL_OS_BACKEND="kali"
+export SENTINEL_NPU_API="linux_xdna"
+export SENTINEL_HTTP_THREADS="${SENTINEL_HTTP_THREADS:-6}"
 export SENTINEL_EXEC_PROFILE="$EXEC_PROFILE"
 export SENTINEL_NPU_ONLY="$NPU_ONLY"
 export PYTHONPATH="$SCRIPT_DIR/.npu_pkgs:$SCRIPT_DIR${PYTHONPATH:+:$PYTHONPATH}"
@@ -182,14 +185,14 @@ if command -v systemd-inhibit >/dev/null 2>&1; then
   INHIBIT_PREFIX=(systemd-inhibit --what=sleep:idle:handle-lid-switch --who="Sentinel NPU Server" --why="24/7 Smart Door NPU Monitoring")
 fi
 
-echo "[*] Launching Sentinel Bit-to-Bit NPU Server (profile=$SENTINEL_EXEC_PROFILE, npu_only=$SENTINEL_NPU_ONLY)..."
+echo "[*] Launching Sentinel Bit-to-Bit NPU Server (os_backend=kali, profile=$SENTINEL_EXEC_PROFILE, npu_only=$SENTINEL_NPU_ONLY)..."
 if [ "$DAEMON" -eq 1 ]; then
   if [ "$WITH_CC" -eq 1 ] && [ -f "$SCRIPT_DIR/control_center.py" ]; then
     nohup "${INHIBIT_PREFIX[@]}" "$PY_BIN" "$SCRIPT_DIR/control_center.py" >"$CC_LOG_FILE" 2>&1 &
     echo $! > "$CC_PID_FILE"
     echo "[+] Control Center (:5001) started in background (PID $(cat "$CC_PID_FILE"))"
   fi
-  nohup "${INHIBIT_PREFIX[@]}" "$PY_BIN" "$SCRIPT_DIR/server.py" "${EXTRA_ARGS[@]}" >"$LOG_FILE" 2>&1 &
+  nohup "${INHIBIT_PREFIX[@]}" "$PY_BIN" "$SCRIPT_DIR/server.py" --os-backend kali "${EXTRA_ARGS[@]}" >"$LOG_FILE" 2>&1 &
   echo $! > "$PID_FILE"
   echo "[+] Sentinel NPU Server (:5000) started in background (PID $(cat "$PID_FILE")) -> $LOG_FILE"
   sleep 1
@@ -200,5 +203,5 @@ else
     echo $! > "$CC_PID_FILE"
     trap 'stop_server' EXIT INT TERM
   fi
-  exec "${INHIBIT_PREFIX[@]}" "$PY_BIN" "$SCRIPT_DIR/server.py" "${EXTRA_ARGS[@]}"
+  exec "${INHIBIT_PREFIX[@]}" "$PY_BIN" "$SCRIPT_DIR/server.py" --os-backend kali "${EXTRA_ARGS[@]}"
 fi

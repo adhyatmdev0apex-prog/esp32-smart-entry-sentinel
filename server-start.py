@@ -16,6 +16,8 @@ def main():
 
     os.environ["SENTINEL_EXEC_PROFILE"] = "cpu_gpu_50_50"
     os.environ["SENTINEL_NPU_ONLY"] = "0"
+    if not os.environ.get("SENTINEL_OS_BACKEND"):
+        os.environ["SENTINEL_OS_BACKEND"] = "windows" if os.name == "nt" else "kali"
 
     npu_pkgs = os.path.join(base_dir, ".npu_pkgs")
     py_path_parts = [base_dir]

@@ -2,6 +2,7 @@
 :; # On Windows, lines starting with ':;' are ignored as labels; on POSIX, ':' is a no-op.
 :; SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 :; export PYTHONPATH="$SCRIPT_DIR/.npu_pkgs:$SCRIPT_DIR${PYTHONPATH:+:$PYTHONPATH}"
+:; export SENTINEL_OS_BACKEND="${SENTINEL_OS_BACKEND:-kali}"
 :; PY_BIN=""
 :; for cand in \
 :;   "${RYZEN_AI_PYTHON:-}" \
@@ -25,6 +26,7 @@
 setlocal
 if exist "C:\Program Files\RyzenAI\1.9.0" set "RYZEN_AI_INSTALLATION_PATH=C:\Program Files\RyzenAI\1.9.0"
 set "PYTHONPATH=%~dp0.npu_pkgs;%~dp0;%PYTHONPATH%"
+set "SENTINEL_OS_BACKEND=windows"
 set "PY_EXE=C:\Program Files\RyzenAI\ryzen-ai-1.9.0\Scripts\python.exe"
 if not exist "%PY_EXE%" set "PY_EXE=%~dp0.venv\Scripts\python.exe"
 if not exist "%PY_EXE%" set "PY_EXE=python"
